@@ -1,0 +1,140 @@
+"""In-game published builds (the build browser): names, author notes, item groups, ability order.
+
+Players pick a published build before a match; `players.hero_build_id` records which one
+(about a third of players). That links community-written build guides to real games.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from dataclasses import dataclass, field
+from typing import Any
+
+import polars as pl
+
+from .api import APIError, Client, NotFound
+from .build import scan
+from .config import Paths
+
+
+@dataclass
+class BuildCategory:
+    name: str
+    description: str
+    items: list[int]
+    notes: dict[int, str] = field(default_factory=dict)  # item id -> author annotation
+
+
+@dataclass
+class Build:
+    build_id: int
+    hero_id: int
+    name: str
+    description: str
+    author_account_id: int | None
+    updated: int | None
+    favorites: int
+    weekly_favorites: int
+    categories: list[BuildCategory]
+    ability_order: list[int]  # ability item ids, in the order points are spent
+
+    @classmethod
+    def from_api(cls, row: dict[str, Any]) -> Build:
+        b = row["hero_build"]
+        details = b.get("details") or {}
+        cats = []
+        for c in details.get("mod_categories") or []:
+            mods = c.get("mods") or []
+            cats.append(
+                BuildCategory(
+                    name=(c.get("name") or "").strip(),
+                    description=(c.get("description") or "").strip(),
+                    items=[m["ability_id"] for m in mods if m.get("ability_id")],
+                    notes={m["ability_id"]: m["annotation"].strip() for m in mods if m.get("ability_id") and m.get("annotation")},
+                )
+            )
+        order = [
+            c["ability_id"]
+            for c in (details.get("ability_order") or {}).get("currency_changes") or []
+            if c.get("ability_id") and (c.get("delta") or 0) < 0
+        ]
+        return cls(
+            build_id=b["hero_build_id"],
+            hero_id=b["hero_id"],
+            name=(b.get("name") or "").strip(),
+            description=(b.get("description") or "").strip(),
+            author_account_id=b.get("author_account_id"),
+            updated=b.get("last_updated_timestamp"),
+            favorites=row.get("num_favorites") or 0,
+            weekly_favorites=row.get("num_weekly_favorites") or 0,
+            categories=cats,
+            ability_order=order,
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "build_id": self.build_id,
+            "hero_id": self.hero_id,
+            "name": self.name,
+            "description": self.description,
+            "updated": self.updated,
+            "favorites": self.favorites,
+            "categories": [
+                {"name": c.name, "description": c.description, "items": c.items, "notes": {str(k): v for k, v in c.notes.items()}}
+                for c in self.categories
+            ],
+            "ability_order": self.ability_order,
+        }
+
+
+def used_build_ids(paths: Paths, min_uses: int) -> list[int]:
+    counts = (
+        scan(paths, "players")
+        .filter(pl.col("hero_build_id").is_not_null())
+        .group_by("hero_build_id")
+        .len()
+        .filter(pl.col("len") >= min_uses)
+        .collect()
+    )
+    return sorted(int(b) for b in counts["hero_build_id"])
+
+
+async def fetch_builds(paths: Paths, build_ids: list[int], *, concurrency: int = 8, rate: float = 15) -> int:
+    cache = paths.root / "cache" / "builds"
+    cache.mkdir(parents=True, exist_ok=True)
+    todo = [b for b in build_ids if not (cache / f"{b}.json").exists()]
+    print(f"{len(build_ids)} builds wanted, {len(todo)} to fetch")
+    sem = asyncio.Semaphore(concurrency)
+    done = 0
+
+    async def one(client: Client, build_id: int) -> None:
+        nonlocal done
+        async with sem:
+            try:
+                rows = await client.get_json("/v1/builds", params={"build_id": build_id, "only_latest": "true"})
+            except NotFound:
+                rows = []
+            except APIError as e:
+                print(f"  ! build {build_id}: {e}")
+                return
+            (cache / f"{build_id}.json").write_text(json.dumps(rows[0] if rows else {}))
+            done += 1
+            if done % 200 == 0:
+                print(f"  fetched {done}/{len(todo)}")
+
+    if todo:
+        async with Client(rate=rate) as client:
+            await asyncio.gather(*(one(client, b) for b in todo))
+    return done
+
+
+def load_builds(paths: Paths) -> dict[int, Build]:
+    cache = paths.root / "cache" / "builds"
+    out = {}
+    for f in cache.glob("*.json") if cache.exists() else []:
+        row = json.loads(f.read_text())
+        if row.get("hero_build"):
+            b = Build.from_api(row)
+            out[b.build_id] = b
+    return out

@@ -1,0 +1,107 @@
+# Deadlock: what matters for analysis
+
+What the analytics measure, and why. Compiled 2026-11-23 for the current major patch,
+"City Never Sleeps" (2026-09-29), plus later balance updates (2026-09-16, 2026-10-30).
+Sources are at the bottom. The wiki is community-edited and some pages are flagged as
+outdated, so numbers are approximate. Where sources conflict, it says so below.
+
+This file is also the game context given to the written review (`review.py`), so keep it
+factual and short.
+
+## Map and phases
+
+- **Lanes and jungle:** three lanes: York (yellow, side), Broadway (blue, middle) and
+  Greenwich (green, side). Six players a side, normally two per lane. Between the lanes are
+  four districts, the jungle, which has neutral camps ("Haunts"), crates and buff containers.
+- **Structures per team:** 3 Guardians (tier 1, one per lane), 3 Walkers (tier 2),
+  6 Base Guardians, 2 Shrines and the Patron. You win by destroying the enemy Patron.
+- **Phases:** laning is roughly the first 8–10 minutes. Then lanes collapse into mid-game
+  rotations, and the late game is pushing the base.
+- **Timeline:**
+  - 2:00 easy camps.
+  - ~2:30 soul wells and breakables.
+  - 5:00 power-ups, medium camps, bridge buffs.
+  - 8:00 hard camps, Sinner's Sacrifice vaults, and catch-up souls for the two poorest
+    players on each team.
+  - 10:00 Soul Urn spawns, tier-2 buffs. The Unstable Rift comes ~11:00.
+  - 12:00 Guardians lose their damage resistance.
+  - 18:00 Walkers lose theirs.
+  - 20:00 and 35:00 trooper waves speed up.
+- **Mid-boss:** under Broadway. 1500 souls (+25/min) split across the team, plus Rejuvenator
+  revive tokens. Respawns 7/6/5 minutes after successive kills.
+
+## Souls (the economy)
+
+- **Sources:** last-hitting troopers (and confirming or denying their orbs), jungle camps,
+  crates, hero kills and assists, objectives, the urn, the rift, the mid-boss, and
+  catch-up ticks.
+- **Lane income stays the main income all game.** Guides agree the most common mistake is
+  leaving waves unfarmed (rotating before your wave has crashed, or jungling while your
+  lane troopers are alive).
+- **Haunted (unsecured) souls:** souls from jungle camps, Sinner's machines and crates are
+  unsecured. They bank slowly (~0.375% per second of the current balance, plus a base rate;
+  faster when your team is behind) and are lost when you die.
+  - Above a threshold (50 + 5/min) they drop as a Soul Bag that anyone can claim.
+  - **Dying with jungle souls held throws them away.** The stats record this as `gold_death_loss`.
+- **Objective bounties:**
+  - Guardian 1375, Walker 3675, Base Guardian 1000, Shrine 2000.
+  - Heroes nearby when a Guardian or Walker falls get an extra 25% share, so presence pays.
+- **Hero kills:** shared among assisters. **Killing someone richer than your team's average
+  pays up to +127%**, so dying while ahead feeds the enemy.
+- **Comeback mechanics:** the trailing team gets up to +30% from non-hero sources, and the
+  two poorest players on each team get catch-up souls from 8:00.
+
+## Deaths
+
+- **Respawn grows with game time:** about 8 s at 5 min, 38 s at 20 min, 70 s at 30 min,
+  85 s at 40 min, capped at 90 s. A late death costs ~10x an early one.
+- **Bounty penalty:** after 10:00, killing a player >15% richer than the killer's team
+  average adds +6 to +22 s to the victim's respawn.
+- **Unsecured souls are lost on death** (see above).
+- **Common mistakes in guides:** chasing kills into losing positions, fighting outnumbered,
+  and hoarding souls instead of spending them before risky plays.
+
+## Items
+
+- **Inventory:** 9 base slots plus 3 flex slots, 12 in total. The flex slots unlock one at a
+  time as your team destroys enemy Walkers (1st, 2nd, 3rd).
+- **Item tiers** cost 800 / 1600 / 3200 / 6400 souls. Each item is weapon, vitality or spirit.
+- **Defence:** guides warn against all-damage builds. Get at least one sustain or defensive
+  item early, and buy bullet or spirit resist to match the damage you're taking.
+
+## What the analytics measure (and why)
+
+| Area | Metric | Why |
+|---|---|---|
+| Economy | net worth at 5/10/15/20 min, souls per minute | the outcome of farming |
+| Economy | souls by source (lane, jungle, heroes, objectives, crates) | where income came from |
+| Laning | last hits / available troopers at ~10 min, denies, net worth vs lane opponents at 10 min | lane won or lost |
+| Laning | when you first left lane for 20+ s | early rotations cost farm |
+| Deaths | deaths per phase, time spent dead | late deaths cost more |
+| Deaths | souls lost on death | dying with unsecured jungle souls |
+| Deaths | died isolated / outnumbered / in the enemy half / while richer than the enemy average | bad fights, feeding bounties |
+| Objectives | present when your team took a Guardian/Walker/base structure | bounty share and team play |
+| Items | time of first 1.6k / 3.2k / 6.4k item, spend split weapon/vitality/spirit, first defensive item | build pacing and balance |
+| Items | items top players buy more against these enemies | counter-building |
+| Fighting | hero damage/min, damage taken/min, accuracy, headshot rate, kill participation | fight quality |
+| Movement | time share in own lane / other lanes / jungle per phase, time in the enemy half | playstyle and map presence |
+
+Benchmarks come from the data: the same hero played by leaderboard players in the same
+patch, and where possible the same playstyle. None of the guides give reliable numeric targets.
+
+### Known conflicts in sources
+
+- **Lane souls:** the wiki and some guides disagree on whether troopers pay out on death or
+  through orbs during laning. That's why there's no "orb secure rate" metric.
+- **Soul Urn payout:** floating orbs (Souls page) vs haunted souls (Map page).
+- **Exact bullet resistances** of Shrines and Base Guardians differ between wiki sections.
+
+## Sources
+
+- Deadlock Wiki: [Update: September 29, 2026](https://deadlock.wiki/Update%3ASeptember_29%2C_2026), [Souls](https://deadlock.wiki/Souls),
+  [Map (Cursed Apple)](https://deadlock.wiki/Map), [Death](https://deadlock.wiki/Death), [Extra Slots](https://deadlock.wiki/Extra_Slots),
+  [Shrine](https://deadlock.wiki/Shrine), [Patron](https://deadlock.wiki/Patron), [Base Guardian](https://deadlock.wiki/Base_Guardian)
+- Metabot: [Common beginner mistakes](https://metabot.gg/en/deadlock/guides/common-deadlock-beginner-mistakes) (updated 2026-10-15),
+  [Souls, last-hitting and denying](https://metabot.gg/en/deadlock/guides/deadlock-souls-last-hitting-denying-guide) (updated 2026-10-15)
+- Dignitas: [How to improve your farming](https://dignitas.gg/articles/how-to-improve-your-farming-in-deadlock) (Dec 2024, older patch)
+- Protobuf enums (gold sources, objectives, damage matrix): [SteamDatabase/Protobufs](https://github.com/SteamDatabase/Protobufs)

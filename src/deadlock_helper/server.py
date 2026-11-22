@@ -1,0 +1,277 @@
+"""Local web UI: FastAPI JSON API + static single-page app (src/deadlock_helper/web)."""
+
+from __future__ import annotations
+
+import json
+import time
+from functools import lru_cache
+from pathlib import Path
+from typing import Any
+
+import httpx
+import polars as pl
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import Response
+from fastapi.staticfiles import StaticFiles
+
+from . import coach
+from .analysis import DISPLAY_ZONES, Dataset
+from .api import APIError, get_json_sync
+from .assets import Assets
+from .config import Paths, my_account_id
+from .discover import leaderboard_lookup
+from .extract import extract_match
+from .geometry import MapGeometry
+from .report import ZONE_TO_DISPLAY, load_or_fetch
+from .review import build_review
+
+WEB_DIR = Path(__file__).parent / "web"
+
+
+def _json(obj: Any) -> Response:
+    return Response(json.dumps(obj, default=str, separators=(",", ":")), media_type="application/json")
+
+
+def build_meta(paths: Paths, geom: MapGeometry) -> dict[str, Any]:
+    raw_heroes = json.loads((paths.assets / "heroes.json").read_text())
+    raw_items = json.loads((paths.assets / "items.json").read_text())
+    heroes = {
+        h["id"]: {
+            "name": h["name"],
+            "icon": h["images"].get("icon_image_small_webp") or h["images"].get("icon_image_small"),
+            "card": h["images"].get("icon_hero_card_webp") or h["images"].get("icon_hero_card"),
+            "minimap": h["images"].get("minimap_image_webp") or h["images"].get("minimap_image"),
+        }
+        for h in raw_heroes
+        if h.get("player_selectable") and not h.get("disabled")
+    }
+    items = {
+        i["id"]: {
+            "name": i.get("name"),
+            "slot": i.get("item_slot_type"),
+            "tier": i.get("item_tier"),
+            "cost": i.get("cost"),
+            "icon": i.get("shop_image_webp") or i.get("shop_image") or i.get("image_webp") or i.get("image"),
+        }
+        for i in raw_items
+        if i.get("type") == "upgrade"
+    }
+    return {
+        "heroes": heroes,
+        "items": items,
+        "zones": list(DISPLAY_ZONES),
+        "map": {
+            "radius": geom.radius,
+            "lanes": {name: [[round(x), round(y)] for x, y in poly] for name, poly in geom.lanes.items()},
+        },
+    }
+
+
+def replay_payload(tables: dict[str, pl.DataFrame]) -> dict[str, Any]:
+    match = tables["matches"].row(0, named=True)
+    pos = tables["positions"].sort("player_slot", "t")
+    positions = {}
+    for slot, df in pos.group_by("player_slot", maintain_order=True):
+        positions[int(slot[0])] = {
+            "x": df["x"].round(0).cast(pl.Int32).to_list(),
+            "y": df["y"].round(0).cast(pl.Int32).to_list(),
+            # zones collapsed to display categories: 0 dead, 1 base, 2 own lane, 3 other lane, 4 jungle
+            "zone": ZONE_TO_DISPLAY[df["zone"].to_numpy()].tolist(),
+        }
+    shop = tables["items"].filter(pl.col("item_type") == "upgrade").sort("bought_at_s")
+    items: dict[int, list] = {}
+    for r in shop.iter_rows(named=True):
+        items.setdefault(r["player_slot"], []).append([r["item_id"], r["bought_at_s"], r["sold_at_s"]])
+    souls: dict[int, list] = {}
+    for r in tables["stats"].sort("time_s").iter_rows(named=True):
+        souls.setdefault(r["player_slot"], []).append([r["time_s"], r["net_worth"]])
+    deaths = [
+        [r["time_s"], r["player_slot"], r["killer_slot"], round(r["x"] or 0), round(r["y"] or 0)]
+        for r in tables["deaths"].sort("time_s").iter_rows(named=True)
+    ]
+    players = tables["players"].sort("team", "assigned_lane", "player_slot").select(
+        "player_slot", "team", "won", "hero_id", pl.col("laning_lane").alias("lane_name"), "kills", "deaths", "assists", "net_worth", "lb_name", "lb_rank", "lb_region"
+    )
+    return {
+        "match": {
+            "match_id": match["match_id"],
+            "start_time": match["start_time"],
+            "duration_s": match["duration_s"],
+            "winning_team": match["winning_team"],
+            "n_leaderboard_players": match["n_leaderboard_players"],
+            "first_mid_boss_s": match["first_mid_boss_s"],
+        },
+        "zones": ["dead", "base", "own lane", "other lane", "jungle"],
+        "players": players.to_dicts(),
+        "positions": positions,
+        "items": items,
+        "souls": souls,
+        "deaths": deaths,
+    }
+
+
+def create_app(paths: Paths) -> FastAPI:
+    app = FastAPI(title="deadlock-helper", docs_url="/api/docs", openapi_url="/api/openapi.json")
+    assets = Assets.load(paths)  # also caches heroes/items/map JSON and the minimap under paths.assets
+    geom = MapGeometry.from_asset(assets.map)
+    meta = build_meta(paths, geom)
+    dataset = Dataset(paths, assets=assets)
+
+    def leaderboard() -> dict[int, dict[str, Any]]:
+        return leaderboard_lookup(pl.read_parquet(paths.leaderboard)) if paths.leaderboard.exists() else {}
+
+    @lru_cache(maxsize=16)
+    def replay(match_id: int) -> str:
+        doc = load_or_fetch(paths, match_id)
+        tables = extract_match(doc, geom, assets, leaderboard())
+        if tables["positions"].is_empty():
+            raise HTTPException(404, f"match {match_id} has no position data")
+        return json.dumps(replay_payload(tables), default=str, separators=(",", ":"))
+
+    @app.get("/api/meta")
+    def get_meta() -> Response:
+        dataset.refresh()
+        return _json({**meta, "dataset": dataset.summary()})
+
+    @app.get("/api/matches")
+    def get_matches(hero_id: int | None = None, min_lb: int = 0, limit: int = Query(300, le=5000)) -> Response:
+        dataset.refresh()
+        return _json(dataset.match_list(hero_id, min_lb, limit))
+
+    @app.get("/api/matches/{match_id}")
+    def get_match(match_id: int) -> Response:
+        try:
+            return Response(replay(match_id), media_type="application/json")
+        except APIError as e:
+            raise HTTPException(502, f"could not download match {match_id}: {e}") from e
+
+    @app.get("/api/heroes")
+    def get_heroes(top: bool = False) -> Response:
+        dataset.refresh()
+        return _json(dataset.hero_table(top))
+
+    @app.get("/api/heroes/{hero_id}")
+    def get_hero(hero_id: int, top: bool = False) -> Response:
+        dataset.refresh()
+        return _json(dataset.hero_detail(hero_id, top))
+
+    @app.get("/api/heroes/{hero_id}/counters")
+    def get_counters(hero_id: int, vs: str, top: bool = False) -> Response:
+        kind, _, raw_id = vs.partition(":")
+        if kind not in ("hero", "item") or not raw_id.isdigit():
+            raise HTTPException(400, "vs must look like hero:12 or item:3456")
+        dataset.refresh()
+        return _json(dataset.counters(hero_id, kind, int(raw_id), top))
+
+    @app.get("/api/heroes/{hero_id}/styles")
+    def get_styles(hero_id: int, top: bool = False) -> Response:
+        dataset.refresh()
+        hs = dataset.styles(hero_id, top)
+        if hs is None:
+            return _json({"hero_id": hero_id, "games": 0, "styles": []})
+        abilities = assets.abilities.get(hero_id, [])
+        return _json({
+            "hero_id": hero_id,
+            "games": hs.games,
+            "silhouette": hs.silhouette,
+            "ability_names": [assets.items[a].name if a in assets.items else None for a in abilities],
+            "styles": hs.styles,
+        })
+
+    # ---------------------------------------------------------------- your matches + reviews
+    @app.get("/api/me")
+    def get_me() -> Response:
+        return _json({"account_id": my_account_id(), "coach_available": coach.available()})
+
+    def remote_history(account_id: int) -> tuple[list[dict[str, Any]], str | None]:
+        """Match history from the API, cached on disk for 30 min. The API can be slow, so wait
+        at most 15 s and fall back to the stale cache."""
+        cache = paths.root / "cache" / "player_history" / f"{account_id}.json"
+        fresh = cache.exists() and time.time() - cache.stat().st_mtime < 1800
+        if not fresh:
+            try:
+                rows = get_json_sync(f"/v1/players/{account_id}/match-history", timeout=15)
+                cache.parent.mkdir(parents=True, exist_ok=True)
+                cache.write_text(json.dumps(rows))
+                return rows, None
+            except httpx.HTTPError as e:
+                note = f"Couldn't refresh the match history from deadlock-api.com ({type(e).__name__}); showing what's stored."
+                return (json.loads(cache.read_text()) if cache.exists() else []), note
+        return json.loads(cache.read_text()), None
+
+    @app.get("/api/players/{account_id}/matches")
+    def get_player_matches(account_id: int) -> Response:
+        remote, note = remote_history(account_id)
+        rows = {
+            m["match_id"]: {
+                "match_id": m["match_id"],
+                "start_time": m.get("start_time"),
+                "hero_id": m.get("hero_id"),
+                "won": m.get("match_result") == m.get("player_team"),
+                "kills": m.get("player_kills"),
+                "deaths": m.get("player_deaths"),
+                "assists": m.get("player_assists"),
+                "net_worth": m.get("net_worth"),
+                "duration_s": m.get("match_duration_s"),
+                "game_mode": m.get("game_mode"),
+            }
+            for m in remote
+        }
+        # matches already built locally that the API history doesn't list
+        dataset.refresh()
+        local = dataset.local_player_matches(account_id)
+        for m in local:
+            rows.setdefault(m["match_id"], m)
+        out = sorted(rows.values(), key=lambda m: -(m.get("start_time") or 0))
+        for m in out:
+            m["downloaded"] = paths.raw_file(m["match_id"]).exists()
+        return _json({"matches": out, "note": note})
+
+    def review_for(match_id: int, account_id: int) -> dict[str, Any]:
+        dataset.refresh()
+        key = (match_id, account_id, dataset._version)
+        if key not in review_cache:
+            doc = load_or_fetch(paths, match_id)
+            tables = extract_match(doc, geom, assets, leaderboard())
+            review_cache[key] = build_review(dataset, assets, geom, tables, account_id)
+        return review_cache[key]
+
+    review_cache: dict[tuple, dict[str, Any]] = {}
+
+    @app.get("/api/review/{match_id}/{account_id}")
+    def get_review(match_id: int, account_id: int) -> Response:
+        try:
+            review = review_for(match_id, account_id)
+        except LookupError as e:
+            raise HTTPException(404, str(e)) from e
+        except APIError as e:
+            raise HTTPException(502, f"could not download match {match_id}: {e}") from e
+        return _json({**review, "coach_available": coach.available(), "coach_text": coach.cached(paths, review)})
+
+    @app.post("/api/review/{match_id}/{account_id}/coach")
+    def post_coach(match_id: int, account_id: int, refresh: bool = False) -> Response:
+        try:
+            review = review_for(match_id, account_id)
+            return _json({"text": coach.write_review(paths, review, refresh=refresh)})
+        except LookupError as e:
+            raise HTTPException(404, str(e)) from e
+        except coach.CoachError as e:
+            raise HTTPException(503, str(e)) from e
+
+    app.mount("/assets", StaticFiles(directory=paths.assets), name="assets")
+    app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="web")
+    return app
+
+
+def serve(paths: Paths, host: str, port: int, open_browser: bool) -> None:
+    import threading
+    import webbrowser
+
+    import uvicorn
+
+    app = create_app(paths)
+    url = f"http://{host}:{port}/"
+    print(f"Serving on {url}  (Ctrl+C to stop)")
+    if open_browser:
+        threading.Timer(1.0, lambda: webbrowser.open(url)).start()
+    uvicorn.run(app, host=host, port=port, log_level="warning")

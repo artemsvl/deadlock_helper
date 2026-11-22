@@ -1,0 +1,31 @@
+[project]
+name = "deadlock-helper"
+version = "0.1.0"
+description = "Collect and analyse high-level Deadlock matches (items, movement) from deadlock-api.com"
+authors = [
+    { name = "keba4ok", email = "keba4fm@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "anthropic>=2.12.0",
+    "fastapi>=0.165.0",
+    "httpx>=0.28.1",
+    "matplotlib>=3.11.2",
+    "numpy>=2.5.5",
+    "polars>=2.1.0",
+    "python-dotenv>=1.2.4",
+    "scikit-learn>=1.9.1",
+    "uvicorn>=0.54.0",
+]
+
+[project.scripts]
+deadlock-helper = "deadlock_helper:main"
+
+[build-system]
+requires = ["uv_build>=0.10.0,<0.11.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]

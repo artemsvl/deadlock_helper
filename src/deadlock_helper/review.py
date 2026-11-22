@@ -1,0 +1,220 @@
+"""Review one player's match against leaderboard players on the same hero (and style).
+
+Produces structured findings only: each one carries the player's value, the benchmark
+distribution and the evidence (times to replay). coach.py turns this into prose.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+import numpy as np
+import polars as pl
+
+from .analysis import Dataset
+from .assets import Assets
+from .features import NEAR
+from .geometry import ZONES, MapGeometry
+
+
+@dataclass(frozen=True)
+class Metric:
+    key: str
+    label: str
+    group: str
+    direction: int  # +1 higher is better, -1 lower is better, 0 style (no verdict)
+    unit: str  # souls, pct, time, count, number
+    weight: float = 1.0
+    why: str = ""
+
+
+METRICS = [
+    Metric("nw_10", "Souls at 10:00", "Economy", +1, "souls", 1.5, "the outcome of laning and farming"),
+    Metric("nw_20", "Souls at 20:00", "Economy", +1, "souls", 1.2),
+    Metric("souls_per_min", "Souls per minute", "Economy", +1, "souls", 1.0),
+    Metric("last_hit_rate_10", "Last hits / troopers available by ~10:00", "Laning", +1, "pct", 1.2,
+           "lane troopers are the main income all game"),
+    Metric("lane_nw_diff_10", "Souls vs your lane opponents at 10:00", "Laning", +1, "souls", 1.3, "won or lost lane"),
+    Metric("deaths_0_10", "Deaths before 10:00", "Deaths", -1, "count", 1.0),
+    Metric("deaths_10_20", "Deaths 10:00–20:00", "Deaths", -1, "count", 1.0),
+    Metric("time_dead_share", "Share of the game spent dead", "Deaths", -1, "pct", 1.3,
+           "respawn grows from ~8 s at 5 min to ~85 s at 40 min"),
+    Metric("souls_lost_on_death", "Souls lost on death", "Deaths", -1, "souls", 1.2,
+           "unsecured jungle/crate souls drop when you die"),
+    Metric("deaths_isolated", "Deaths with no teammate nearby", "Deaths", -1, "count", 1.0),
+    Metric("deaths_outnumbered", "Deaths while outnumbered", "Deaths", -1, "count", 1.0),
+    Metric("deaths_while_rich", "Deaths while richer than the enemy average", "Deaths", -1, "count", 0.8,
+           "kills on a richer player pay up to +127% bounty"),
+    Metric("objective_presence", "Present when your team took a structure", "Objectives", +1, "pct", 1.2,
+           "nearby heroes get an extra share of Guardian/Walker bounties"),
+    Metric("first_3200_s", "First 3.2k item", "Items", -1, "time", 1.0),
+    Metric("first_6400_s", "First 6.4k item", "Items", -1, "time", 0.8),
+    Metric("unspent_at_death", "Souls unspent when dying (estimate)", "Items", -1, "souls", 0.6,
+           "spend before risky fights"),
+    Metric("hero_damage_per_min", "Hero damage per minute", "Fighting", +1, "number", 1.0),
+    Metric("kill_participation", "Kill participation", "Fighting", +1, "pct", 0.8),
+    Metric("accuracy", "Shot accuracy", "Fighting", +1, "pct", 0.6),
+    Metric("headshot_rate", "Headshot rate on heroes", "Fighting", +1, "pct", 0.6),
+    Metric("left_lane_s", "First left lane for 20 s+", "Movement", 0, "time"),
+    Metric("jungle_0_10", "Time in jungle, first 10 min", "Movement", 0, "pct"),
+    Metric("other_lane_10_20", "Time in other lanes, 10–20 min", "Movement", 0, "pct"),
+    Metric("enemy_half_10_20", "Time in the enemy half, 10–20 min", "Movement", 0, "pct"),
+    Metric("spend_vitality_20", "Vitality share of spending by 20:00", "Items", 0, "pct"),
+    Metric("income_jungle", "Income from jungle", "Economy", 0, "pct"),
+]
+GOOD, BAD = 0.75, 0.25  # percentile thresholds for strengths / things to improve
+
+
+def _with_derived(df: pl.DataFrame) -> pl.DataFrame:
+    return df.with_columns(time_dead_share=pl.col("time_dead_s") / pl.col("duration_s").cast(pl.Float64))
+
+
+def compare(value: float | None, ref: pl.Series, metric: Metric) -> dict[str, Any]:
+    vals = ref.drop_nulls().drop_nans().to_numpy() if ref.dtype in (pl.Float32, pl.Float64) else ref.drop_nulls().to_numpy()
+    out: dict[str, Any] = {"key": metric.key, "label": metric.label, "group": metric.group, "unit": metric.unit,
+                           "direction": metric.direction, "value": value, "why": metric.why, "n": int(len(vals))}
+    if value is None or len(vals) < 10:
+        out.update(verdict=None, percentile=None)
+        return out
+    pct = float((np.sum(vals < value) + 0.5 * np.sum(vals == value)) / len(vals))
+    out.update(percentile=pct, median=float(np.median(vals)), p25=float(np.quantile(vals, 0.25)),
+               p75=float(np.quantile(vals, 0.75)))
+    good = pct if metric.direction > 0 else 1 - pct
+    if metric.direction == 0:
+        out["verdict"] = "style"
+    elif good >= GOOD:
+        out["verdict"] = "strength"
+    elif good <= BAD:
+        out["verdict"] = "improve"
+    else:
+        out["verdict"] = "typical"
+    out["severity"] = abs(good - 0.5) * metric.weight if metric.direction else 0.0
+    return out
+
+
+def build_review(
+    dataset: Dataset, assets: Assets, geom: MapGeometry, tables: dict[str, pl.DataFrame], account_id: int
+) -> dict[str, Any]:
+    players = tables["players"]
+    me_rows = players.filter(pl.col("account_id") == account_id)
+    if me_rows.is_empty():
+        raise LookupError(f"account {account_id} did not play in this match")
+    me = me_rows.row(0, named=True)
+    slot, hero_id, team = me["player_slot"], me["hero_id"], me["team"]
+    feats = _with_derived(tables["player_features"]).filter(pl.col("player_slot") == slot).row(0, named=True)
+    match = tables["matches"].row(0, named=True)
+
+    # playstyle
+    hs = dataset.styles(hero_id)
+    my_items = {}
+    for r in tables["items"].filter((pl.col("player_slot") == slot) & (pl.col("item_type") == "upgrade")).iter_rows(named=True):
+        my_items.setdefault(r["item_id"], r["bought_at_s"])
+    style_idx = hs.assign(feats, my_items) if hs is not None else None
+    style = next((s for s in hs.styles if s.get("index", 0) == style_idx), hs.styles[0]) if hs and hs.styles else None
+    ref, ref_label = dataset.reference(hero_id, style_idx if hs is not None and hs.kmeans is not None else None)
+    ref = _with_derived(ref) if not ref.is_empty() else ref
+
+    comparisons = [compare(feats.get(m.key), ref[m.key] if m.key in ref.columns else pl.Series([]), m) for m in METRICS]
+    improve = sorted((c for c in comparisons if c["verdict"] == "improve"), key=lambda c: -c["severity"])
+    strengths = sorted((c for c in comparisons if c["verdict"] == "strength"), key=lambda c: -c["severity"])
+
+    return {
+        "match": {"match_id": match["match_id"], "duration_s": match["duration_s"], "won": me["won"],
+                  "start_time": match["start_time"], "n_leaderboard_players": match["n_leaderboard_players"]},
+        "player": {"account_id": account_id, "slot": slot, "hero_id": hero_id, "hero": assets.hero_name(hero_id),
+                   "team": team, "lane": me["laning_lane"], "kills": me["kills"], "deaths": me["deaths"],
+                   "assists": me["assists"], "net_worth": me["net_worth"]},
+        "reference": {"label": ref_label, "games": ref.height},
+        "style": _style_summary(style, hs, assets) if style else None,
+        "comparisons": comparisons,
+        "improve": [c["key"] for c in improve],
+        "strengths": [c["key"] for c in strengths],
+        "deaths": _deaths(tables, slot, team, assets),
+        "items": _item_review(tables, slot, my_items, style, hs, assets, match["duration_s"]),
+        "counters": _counters(dataset, assets, players, hero_id, team, my_items),
+        "damage_taken": _damage_taken(feats, my_items, assets, ref),
+    }
+
+
+def _style_summary(style: dict[str, Any], hs: Any, assets: Assets) -> dict[str, Any]:
+    name = lambda i: assets.items[i].name if i in assets.items else str(i)  # noqa: E731
+    return {
+        "name": style["name"],
+        "share": style["share"],
+        "win_rate": style["win_rate"],
+        "n_styles": len(hs.styles),
+        "others": [{"name": s["name"], "share": s["share"], "win_rate": s["win_rate"]} for s in hs.styles if s is not style],
+        "core": {ph: [{"item_id": x["item_id"], "name": name(x["item_id"]), "median_s": x["median_s"], "rate": x["rate"]}
+                      for x in items] for ph, items in style["core"].items()},
+        "ability_focus": style["ability_focus"]["name"],
+        "builds": style["builds"],
+        "plan": style["plan"],
+    }
+
+
+def _deaths(tables: dict[str, pl.DataFrame], slot: int, team: int, assets: Assets) -> list[dict[str, Any]]:
+    pos = tables["positions"]
+    hero_of = dict(tables["players"].select("player_slot", "hero_id").iter_rows())
+    team_of = dict(tables["players"].select("player_slot", "team").iter_rows())
+    out = []
+    for d in tables["deaths"].filter(pl.col("player_slot") == slot).sort("time_s").iter_rows(named=True):
+        t = max(int(d["time_s"]) - 1, 0)
+        at_t = pos.filter((pl.col("t") == t) & (pl.col("health") > 0) & (pl.col("player_slot") != slot))
+        near = at_t.filter(((pl.col("x") - d["x"]) ** 2 + (pl.col("y") - d["y"]) ** 2) <= NEAR**2)
+        allies = sum(team_of.get(s) == team for s in near["player_slot"])
+        enemies = sum(team_of.get(s) != team for s in near["player_slot"])
+        mine = pos.filter((pl.col("player_slot") == slot) & (pl.col("t") == t))
+        zone = ZONES[mine["zone"][0]] if mine.height else None
+        out.append({
+            "t": d["time_s"],
+            "killer": assets.hero_name(hero_of[d["killer_slot"]]) if d["killer_slot"] in hero_of else "non-hero",
+            "zone": zone,
+            "allies_near": allies,
+            "enemies_near": enemies,
+            "respawn_s": d["death_duration_s"],
+            "enemy_half": (d["y"] > 0) if team == 0 else (d["y"] < 0),
+        })
+    return out
+
+
+def _item_review(tables, slot, my_items, style, hs, assets, duration) -> dict[str, Any]:
+    name = lambda i: assets.items[i].name if i in assets.items else str(i)  # noqa: E731
+    if not style:
+        return {"missing_core": [], "late_core": [], "unusual": []}
+    core = [x for ph in style["core"].values() for x in ph]
+    missing = [{"item_id": x["item_id"], "name": name(x["item_id"]), "rate": x["rate"], "median_s": x["median_s"]}
+               for x in core if x["item_id"] not in my_items and x["median_s"] + 180 < duration]
+    late = [{"item_id": x["item_id"], "name": name(x["item_id"]), "your_s": my_items[x["item_id"]], "median_s": x["median_s"]}
+            for x in core if x["item_id"] in my_items and my_items[x["item_id"]] - x["median_s"] >= 180]
+    known = {x["item_id"] for x in core}
+    unusual = [{"item_id": i, "name": name(i), "your_s": t} for i, t in sorted(my_items.items(), key=lambda kv: kv[1])
+               if i not in known and assets.items.get(i) and (assets.items[i].cost or 0) >= 1600][:6]
+    return {"missing_core": missing, "late_core": late, "unusual": unusual}
+
+
+def _counters(dataset, assets, players, hero_id, team, my_items) -> list[dict[str, Any]]:
+    out = []
+    for enemy in players.filter(pl.col("team") != team)["hero_id"].to_list():
+        c = dataset.counters(hero_id, "hero", enemy, top_only=False)
+        for r in c["items"]:
+            if r["diff"] >= 0.08 and r["z"] >= 3 and r["rate_with"] >= 0.25 and r["item_id"] in assets.items:
+                out.append({"enemy": assets.hero_name(enemy), "item_id": r["item_id"], "name": assets.items[r["item_id"]].name,
+                            "rate_with": r["rate_with"], "rate_without": r["rate_without"], "you_bought": r["item_id"] in my_items,
+                            "games_with": c["n_with"]})
+    out.sort(key=lambda r: (r["you_bought"], -(r["rate_with"] - r["rate_without"])))
+    return out[:8]
+
+
+def _damage_taken(feats, my_items, assets, ref) -> dict[str, Any]:
+    bullet = feats.get("bullet_share_taken")
+    bullet_items = [assets.items[i].name for i in my_items if i in assets.items and assets.items[i].bullet_resist]
+    spirit_items = [assets.items[i].name for i in my_items if i in assets.items and assets.items[i].spirit_resist]
+    return {
+        "bullet_share": bullet,
+        "spirit_share": None if bullet is None else 1 - bullet,
+        "ref_bullet_share_median": float(ref["bullet_share_taken"].drop_nulls().median()) if "bullet_share_taken" in ref.columns and ref.height else None,
+        "bullet_resist_items": bullet_items,
+        "spirit_resist_items": spirit_items,
+        "killed_by_bullet_share": feats.get("bullet_share_lethal"),
+    }

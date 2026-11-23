@@ -1,5 +1,5 @@
 // Hero grid and hero detail: movement by minute, item timings, buys against an enemy.
-import { api, clock, cssVar, getMeta, h, heroName, itemIcon, pct, segmented, SLOT_VARS, sortableTable, swatch, ZONE_VARS } from "../ui.js";
+import { api, clock, cssVar, getMeta, h, heroBanner, heroName, heroVars, itemIcon, nameArt, pct, SLOT_VARS, souls, sortableTable, swatch, tabs, tilt, ZONE_VARS } from "../ui.js";
 
 const PLOT_URL = "https://cdn.jsdelivr.net/npm/@observablehq/plot@0.6.16/+esm";
 let plotModule = null;
@@ -12,6 +12,7 @@ const SORTS = [
   ["name", "Name", null],
 ];
 
+const HERO_TABS = [["styles", "Playstyles"], ["builds", "Builds"], ["items", "Item timings"], ["movement", "Movement"], ["counters", "Against enemies"]];
 const audience = (top) => (top ? "leaderboard players" : "players in these matches");
 const topParam = (top) => (top ? "?top=1" : "");
 
@@ -30,28 +31,28 @@ export async function renderHeroes(view, params) {
   const [, , sortFn] = SORTS.find(([k]) => k === sort) ?? SORTS[0];
   rows.sort(sortFn ? (a, b) => (sortFn(b) ?? -1) - (sortFn(a) ?? -1) : (a, b) => heroName(meta, a.hero_id).localeCompare(heroName(meta, b.hero_id)));
 
-  const head = h("div", { class: "page-head" },
-    h("h1", {}, "Heroes"),
-    h("div", { class: "filters" },
-      h("div", { class: "field" }, "Whose games",
-        segmented([[false, "Everyone"], [true, "Leaderboard players"]], top, (v) => nav({ top: v ? "1" : "" }), "Whose games")),
-      h("label", { class: "field" }, "Sort by",
-        h("select", { onchange: (e) => nav({ sort: e.target.value }) },
-          SORTS.map(([k, label]) => h("option", { value: k, selected: k === sort }, label))))),
-    h("p", { class: "lede" }, `How ${audience(top)} play each hero: where they spend their time and what they buy.`),
-  );
+  const chip = (label, active, changes) => h("a", { class: "chip", href: (() => {
+    const next = new URLSearchParams(params);
+    for (const [k, v] of Object.entries(changes)) { if (v) next.set(k, v); else next.delete(k); }
+    return `#/heroes?${next}`;
+  })(), "aria-current": active ? "true" : null }, label);
+  const head = h("div", { class: "home-head" },
+    h("div", {}, h("h1", {}, "Heroes"), h("p", { class: "lede" }, `How ${audience(top)} play each hero: playstyles, builds, movement.`)),
+    h("div", { class: "controls" },
+      h("div", { class: "chips" }, chip("Everyone", !top, { top: "" }), chip("Leaderboard players", top, { top: "1" })),
+      h("div", { class: "chips" }, SORTS.map(([k, label]) => chip(label, k === sort, { sort: k === "games" ? "" : k })))));
   if (!rows.length) {
     view.replaceChildren(head, h("p", { class: "empty" }, "No hero data yet. Build some matches first."));
     return null;
   }
-  const grid = h("div", { class: "hero-grid" }, rows.map((r) =>
-    h("a", { class: "hero-card", href: `#/heroes/${r.hero_id}${topParam(top)}` },
-      h("img", { src: meta.heroes[r.hero_id].card, alt: "", loading: "lazy" }),
-      h("span", { class: "hname" }, heroName(meta, r.hero_id)),
+  const grid = h("div", { class: "hero-grid" }, rows.map((r, i) =>
+    h("a", { class: "hero-card", href: `#/heroes/${r.hero_id}${topParam(top)}`, "aria-label": heroName(meta, r.hero_id) },
+      h("span", { class: "tile", style: { ...heroVars(meta, r.hero_id), "--tilt": tilt(i) } },
+        h("span", { class: "art" }, h("img", { src: meta.heroes[r.hero_id].card, alt: "", loading: "lazy" })),
+        nameArt(meta, r.hero_id)),
       h("span", { class: "hstats" },
-        h("span", {}, `${r.games} games`),
-        h("span", {}, `${pct(r.win_rate)} won`),
-        h("span", { "data-tip": "Share of alive time in the jungle, first 10 minutes" }, `${pct(r.jungle_0_10)} jungle`)))));
+        h("span", { class: "won" }, `${pct(r.win_rate)} won`),
+        h("span", {}, `${r.games} games`)))));
   view.replaceChildren(head, grid);
   return null;
 }
@@ -63,34 +64,40 @@ export async function renderHero(view, heroId, params) {
     getMeta(), api(`/api/heroes/${heroId}?top=${top}`), api(`/api/heroes/${heroId}/styles?top=${top}`),
   ]);
   const name = heroName(meta, heroId);
+  const tab = HERO_TABS.some(([k]) => k === params.get("tab")) ? params.get("tab") : "styles";
+  const link = (changes) => {
+    const next = new URLSearchParams(params);
+    for (const [k, v] of Object.entries(changes)) { if (v) next.set(k, v); else next.delete(k); }
+    const q = next.toString();
+    return `#/heroes/${heroId}${q ? `?${q}` : ""}`;
+  };
   const back = h("a", { class: "back", href: `#/heroes${topParam(top)}` }, "All heroes");
-  const toggle = segmented([[false, "Everyone"], [true, "Leaderboard players"]], top,
-    (v) => { location.hash = `#/heroes/${heroId}${topParam(v)}`; }, "Whose games");
+  const toggle = h("div", { class: "chips" },
+    h("a", { class: "chip", href: link({ top: "" }), "aria-current": !top ? "true" : null }, "Everyone"),
+    h("a", { class: "chip", href: link({ top: "1" }), "aria-current": top ? "true" : null }, "Leaderboard players"));
 
   if (!d.games) {
-    view.replaceChildren(back, h("h1", {}, name), h("div", { class: "filters", style: { margin: "1rem 0" } }, toggle),
+    view.replaceChildren(back, h("h1", {}, name), h("div", { style: { margin: "1rem 0" } }, toggle),
       h("p", { class: "empty" }, `No games with ${name} for ${audience(top)} yet.`));
     return null;
   }
 
   const lanes = Object.entries(d.lanes);
   const [mainLane, mainLaneN] = lanes[0] ?? ["–", 0];
-  const head = h("div", { class: "hero-head" },
-    h("img", { src: meta.heroes[heroId]?.card, alt: "" }),
-    h("div", {},
-      back,
-      h("h1", {}, name),
-      h("div", { class: "filters", style: { marginTop: "0.6rem" } }, toggle,
-        h("a", { class: "back", style: { margin: 0 }, href: `#/?hero=${heroId}` }, `Matches with ${name}`)),
+  const head = heroBanner(meta, heroId, {
+    back,
+    after: [
+      h("div", { class: "filters", style: { marginTop: "1.1rem" } }, toggle, h("a", { class: "back", style: { margin: 0 }, href: `#/pro?hero=${heroId}` }, `Matches with ${name}`)),
       h("dl", { class: "stats" },
         stat("Games", d.games.toLocaleString()),
         stat("Win rate", pct(d.win_rate)),
         stat("Usual lane", `${mainLane} ${pct(mainLaneN / d.games)}`),
-        stat("Leaves lane around", d.left_lane_min != null ? `${d.left_lane_min} min` : "–",
+        stat("Leaves lane", d.left_lane_min != null ? `~${d.left_lane_min} min` : "–",
           "Median first minute after 2:00 spent mostly in the jungle or another lane"),
-        stat("Jungle souls by 10 min", pct(d.jungle_souls_10), "Share of creep souls that came from neutral camps"),
-        stat("Fighting camps, first 10 min", d.camp_s_0_10 != null ? `${Math.round(d.camp_s_0_10)} s` : "–")),
-    ));
+        stat("Jungle souls by 10:00", pct(d.jungle_souls_10), "Share of creep souls that came from neutral camps")),
+    ],
+  });
+  const tabBar = tabs(HERO_TABS, tab, (k) => link({ tab: k === "styles" ? "" : k }));
 
   const stylesSection = playstylesSection(styles, meta, name);
 
@@ -101,8 +108,7 @@ export async function renderHero(view, heroId, params) {
   // movement
   const zones = meta.zones;
   const zoneColors = zones.map((z) => cssVar(ZONE_VARS[z]));
-  const movement = h("section", { class: "section" },
-    h("h2", {}, "Where they spend each minute"),
+  const movement = h("section", {},
     h("p", { class: "lede" }, `Share of each game minute across ${d.games} games, by where ${name} was standing.`),
     h("div", { class: "legend", style: { marginBottom: "0.4rem" } }, zones.map((z, i) => h("span", {}, swatch(zoneColors[i]), z))),
     !d.curve.length ? h("p", { class: "empty" }, "Not enough games with position data to draw this yet.")
@@ -112,14 +118,13 @@ export async function renderHero(view, heroId, params) {
   const timingRows = d.items.filter((i) => i.rate >= 0.12 && meta.items[i.item_id]).sort((a, b) => a.median_min - b.median_min).slice(0, 30);
   const slotColors = Object.fromEntries(Object.entries(SLOT_VARS).map(([k, v]) => [k, cssVar(v)]));
   const itemsSection = h("section", { class: "section" },
-    h("h2", {}, "When they buy each item"),
     h("p", { class: "lede" },
       "Dot = median purchase time, sized by how many buy it. Line = middle half of purchase times. Items bought by at least 12% of players."),
     h("div", { class: "legend", style: { marginBottom: "0.4rem" } },
       Object.entries(slotColors).map(([slot, c]) => h("span", {}, swatch(c), slot))),
     Plot && timingRows.length ? h("div", { class: "chart" }, timingChart(Plot, timingRows, meta, slotColors)) : (Plot ? null : chartFallback),
     h("details", { style: { marginTop: "1rem" } },
-      h("summary", { style: { cursor: "pointer", color: "var(--ink-2)" } }, `All ${d.items.length} items as a table`),
+      h("summary", { style: { cursor: "pointer", color: "var(--bone-2)" } }, `All ${d.items.length} items as a table`),
       itemsTable(d.items, meta)));
 
   // counters
@@ -134,7 +139,6 @@ export async function renderHero(view, heroId, params) {
     h("optgroup", { label: "Enemy item (bought at any point)" },
       itemOptions.map(([id, it]) => h("option", { value: `item:${id}` }, it.name))));
   const counters = h("section", { class: "section" },
-    h("h2", {}, "What changes against an enemy"),
     h("p", { class: "lede" },
       `Compare what ${name} players buy when the enemy team has a given hero or item with what they buy otherwise. Sorted by how clear the difference is; small samples are noisy.`),
     h("label", { class: "field", style: { marginBottom: "0.9rem", display: "inline-grid" } }, "Against", vsSelect),
@@ -149,8 +153,11 @@ export async function renderHero(view, heroId, params) {
       counterBody.replaceChildren(h("p", { class: "error" }, `Couldn't compare: ${err.message}`));
     }
   }
-  view.replaceChildren(head, stylesSection, movement, itemsSection, counters);
-  if (opponents.length) loadCounters(vsSelect.value);
+  const panes = { styles: () => stylesSection, items: () => itemsSection, movement: () => movement, counters: () => counters,
+    builds: () => buildsSection(heroId, meta, name) };
+  view.style.setProperty("--hero", meta.heroes[heroId]?.color ?? "");
+  view.replaceChildren(head, tabBar, panes[tab]());
+  if (tab === "counters" && opponents.length) loadCounters(vsSelect.value);
   return null;
 }
 
@@ -159,7 +166,7 @@ function stat(label, value, tip = null) {
 }
 
 function plotStyle() {
-  return { background: "transparent", color: cssVar("--ink-2"), fontFamily: "Barlow, system-ui, sans-serif", fontSize: "13px" };
+  return { background: "transparent", color: cssVar("--bone-2"), fontFamily: "Jost, system-ui, sans-serif", fontSize: "13px" };
 }
 
 function movementChart(Plot, curve, zones, zoneColors) {
@@ -177,7 +184,7 @@ function movementChart(Plot, curve, zones, zoneColors) {
     color: { domain: zones, range: zoneColors },
     marks: [
       Plot.areaY(curve, { x: "minute", y: "share", fill: "zone", order: zones, curve: "step-after" }),
-      Plot.ruleX(minutes, Plot.pointerX({ x: "minute", stroke: cssVar("--ink"), strokeWidth: 1 })),
+      Plot.ruleX(minutes, Plot.pointerX({ x: "minute", stroke: cssVar("--bone"), strokeWidth: 1 })),
       Plot.tip(minutes, Plot.pointerX({
         x: "minute", y: () => 1, frameAnchor: "top",
         title: (r) => [`Minute ${r.minute} (${r.n} games)`, ...zones.slice().reverse().map((z) => `${z}: ${pct(r[z])}`)].join("\n"),
@@ -188,7 +195,7 @@ function movementChart(Plot, curve, zones, zoneColors) {
 
 function timingChart(Plot, rows, meta, slotColors) {
   const label = (r) => meta.items[r.item_id].name;
-  const color = (r) => slotColors[meta.items[r.item_id].slot] ?? cssVar("--ink-3");
+  const color = (r) => slotColors[meta.items[r.item_id].slot] ?? cssVar("--bone-3");
   return Plot.plot({
     width: 900, height: rows.length * 24 + 50, marginLeft: 180, marginBottom: 36,
     style: plotStyle(),
@@ -197,7 +204,7 @@ function timingChart(Plot, rows, meta, slotColors) {
     r: { range: [3, 9], domain: [0, 1] },
     marks: [
       Plot.ruleY(rows, { y: label, x1: "q1_min", x2: "q3_min", stroke: color, strokeWidth: 2, strokeOpacity: 0.55 }),
-      Plot.dot(rows, { y: label, x: "median_min", r: "rate", fill: color, stroke: cssVar("--bg"), strokeWidth: 2 }),
+      Plot.dot(rows, { y: label, x: "median_min", r: "rate", fill: color, stroke: cssVar("--soot"), strokeWidth: 2 }),
       Plot.tip(rows, Plot.pointer({
         y: label, x: "median_min",
         title: (r) => [
@@ -255,50 +262,81 @@ function counterTables(c, meta, vs, heroNameText) {
 
 // ------------------------------------------------------------------ playstyles
 function playstylesSection(data, meta, heroNameText) {
-  const section = h("section", { class: "section" }, h("h2", {}, "Playstyles"));
+  const section = h("section", {});
   if (!data.styles?.length) {
     section.append(h("p", { class: "muted" }, "Not enough games to tell playstyles apart yet."));
     return section;
   }
-  const distinct = data.silhouette == null ? "" : data.silhouette >= 0.3 ? "clearly different" : data.silhouette >= 0.15 ? "fairly distinct" : "overlapping";
-  section.append(h("p", { class: "lede" },
+  section.append(h("p", { class: "lede", style: { marginBottom: "1.6rem" } },
     `${heroNameText} games grouped by what players did: items, ability focus, damage type, movement and where their souls came from. ` +
-    (data.styles.length > 1 ? `${data.styles.length} styles, ${distinct}. ` : "") +
-    "Win rates are descriptive: a style's players may simply be better."));
+    "Families are the main split, variants are differences inside a family. Win rates are descriptive: a style's players may simply be better."));
   const abilityName = (n) => data.ability_names?.[Number(n) - 1] ?? `ability ${n}`;
   const minutes = (s) => (s == null ? "–" : clock(s));
   const icons = (list) => h("div", { class: "icons" }, list.map((x) =>
     itemIcon(meta, x.item_id, `${meta.items[x.item_id]?.name ?? x.item_id}\n${pct(x.rate)} buy it${x.median_s != null ? `, median ${clock(x.median_s)}` : ""}`)));
-  const grid = h("div", { class: "style-grid" }, data.styles.map((s) => {
+  const byIndex = Object.fromEntries(data.styles.map((s) => [s.index, s]));
+  const families = data.families?.length ? data.families : [{ name: "Styles", share: 1, games: data.games, win_rate: null, styles: data.styles.map((s) => s.index) }];
+  const card = (s) => {
     const p = s.plan;
     const order = s.ability_order[0];
     return h("article", { class: "style-card" },
-      h("h3", {}, s.name),
+      s.variant && s.variant !== "main" ? h("h3", {}, s.variant[0].toUpperCase() + s.variant.slice(1)) : null,
       h("div", { class: "meta" },
         h("span", {}, `${pct(s.share)} of games (${s.games})`),
         h("span", {}, `${pct(s.win_rate)} won`),
         h("span", { "data-tip": "Share of spending by 20:00" },
-          `spend: ${pct(s.spend.weapon)} weapon, ${pct(s.spend.vitality)} vitality, ${pct(s.spend.spirit)} spirit`)),
+          `${pct(s.spend.weapon)} weapon, ${pct(s.spend.vitality)} vitality, ${pct(s.spend.spirit)} spirit`)),
       s.signature.length ? h("div", { class: "row" }, h("span", {}, "Stands out"), icons(s.signature)) : null,
       h("div", { class: "row" }, h("span", {}, "Early (0–10)"), s.core.early.length ? icons(s.core.early) : h("span", { class: "muted" }, "–")),
       h("div", { class: "row" }, h("span", {}, "Mid (10–20)"), s.core.mid.length ? icons(s.core.mid) : h("span", { class: "muted" }, "–")),
       h("div", { class: "row" }, h("span", {}, "Late (20+)"), s.core.late.length ? icons(s.core.late) : h("span", { class: "muted" }, "–")),
       h("div", { class: "row" }, h("span", {}, "Abilities"),
         h("span", {}, `Most points by 15:00 into ${s.ability_focus.name ?? abilityName(s.ability_focus.slot)}`,
-          order ? `. Common first upgrades: ${[...order.order].map(abilityName).join(" → ")} (${pct(order.share)})` : "")),
+          order ? `. First upgrades: ${[...order.order].map(abilityName).join(" → ")}` : "")),
       h("dl", { class: "plan" },
         h("div", {}, h("dt", {}, "Leaves lane"), h("dd", {}, minutes(p.left_lane_s))),
-        h("div", {}, h("dt", {}, "Souls at 10:00"), h("dd", {}, p.nw_10 != null ? `${(p.nw_10 / 1000).toFixed(1)}k` : "–")),
+        h("div", {}, h("dt", {}, "Souls at 10:00"), h("dd", {}, p.nw_10 != null ? souls(p.nw_10) : "–")),
         h("div", {}, h("dt", {}, "First 3.2k item"), h("dd", {}, minutes(p.first_3200_s))),
         h("div", {}, h("dt", {}, "Jungle, 0–10"), h("dd", {}, pct(p.jungle_0_10))),
         h("div", {}, h("dt", {}, "Other lanes, 10–20"), h("dd", {}, pct(p.other_lane_10_20))),
         h("div", {}, h("dt", {}, "At objectives"), h("dd", {}, pct(p.objective_presence)))),
       s.builds.length ? h("div", { class: "row" }, h("span", {}, "In-game builds"),
-        h("span", {}, s.builds.map((b, i) => [i ? "; " : "", h("strong", {}, b.name), ` (${b.players} players)`]))) : null,
+        h("span", {}, s.builds.map((b, i) => [i ? "; " : "", h("a", { href: `#/builds/${b.build_id}` }, b.name), ` (${b.players})`]))) : null,
       s.examples.length ? h("div", { class: "row" }, h("span", {}, "Replays"),
         h("span", { class: "actions" }, s.examples.map((e, i) =>
-          h("a", { href: `#/match/${e.match_id}?t=${Math.max(0, (e.left_lane_s ?? 300) - 20)}` }, `Game ${i + 1}`)))) : null);
-  }));
-  section.append(grid);
+          h("a", { href: `#/match/${e.match_id}?t=${Math.max(0, (e.left_lane_s ?? 300) - 20)}&slot=${e.player_slot}` }, `Game ${i + 1}`)))) : null);
+  };
+  for (const fam of families) {
+    section.append(h("div", { class: "family" },
+      h("div", { class: "family-head" },
+        h("h2", {}, fam.name),
+        h("div", { class: "meta" }, h("span", {}, `${pct(fam.share)} of games`), fam.win_rate != null ? h("span", {}, `${pct(fam.win_rate)} won`) : null,
+          h("span", {}, fam.styles.length > 1 ? `${fam.styles.length} variants` : "one main variant"))),
+      h("div", { class: "style-grid" }, fam.styles.map((i) => byIndex[i]).filter(Boolean).map(card))));
+  }
+  return section;
+}
+
+
+// ------------------------------------------------------------------ builds tab
+function buildsSection(heroId, meta, heroNameText) {
+  const section = h("section", {},
+    h("p", { class: "lede", style: { marginBottom: "1.2rem" } },
+      `Published in-game builds that ${heroNameText} players picked in these matches, with how those games went. Open one to see its item plan, author notes and what its players actually bought.`));
+  const body = h("div", {}, h("p", { class: "loading" }, "Loading builds…"));
+  section.append(body);
+  api(`/api/heroes/${heroId}/builds`).then((rows) => {
+    if (!rows.length) {
+      body.replaceChildren(h("p", { class: "empty" }, "No published builds used often enough yet. Run deadlock-helper builds after collecting more matches."));
+      return;
+    }
+    body.replaceChildren(h("div", { class: "build-rows" }, rows.map((b) =>
+      h("a", { class: "build-row", href: `#/builds/${b.build_id}` },
+        h("span", { class: "bname" }, b.name),
+        h("span", { class: "icons hide-sm" }, b.items.slice(0, 8).map((i) => itemIcon(meta, i))),
+        h("span", {}, h("div", { class: "big" }, b.games), h("div", { class: "small muted" }, "games")),
+        h("span", {}, h("div", { class: "big" }, pct(b.win_rate)), h("div", { class: "small muted" }, "won")),
+        h("span", { class: "small muted hide-sm" }, b.style ? `Mostly ${b.style}` : "")))));
+  }).catch((err) => body.replaceChildren(h("p", { class: "error" }, `Couldn't load builds: ${err.message}`)));
   return section;
 }

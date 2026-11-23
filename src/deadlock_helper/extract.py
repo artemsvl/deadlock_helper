@@ -10,7 +10,8 @@ Tables (one row per ...):
   zone_minutes  player-minute: seconds spent in each zone / combat type
   objectives    structure (Guardian, Walker, Base Guardian, Shrine, Patron): owner, lane, destroyed time
   damage        dealer -> target totals by stat (damage/lethal/healing/crowd control) and source kind
-  player_features  player in a match: ~60 metrics for benchmarking and playstyles (features.py)
+  fights        fight (skirmish or team fight): time, place, heroes per side, deaths, winner (fights.py)
+  player_features  player in a match: ~70 metrics for benchmarking and playstyles (features.py)
 """
 
 from __future__ import annotations
@@ -37,7 +38,7 @@ from .geometry import (
 
 TABLES = (
     "matches", "players", "items", "stats", "deaths", "positions", "zone_minutes",
-    "objectives", "damage", "player_features",
+    "objectives", "damage", "fights", "player_features",
 )
 
 # Stat-snapshot fields kept as columns (all scalar numeric fields of `stats` entries).
@@ -261,7 +262,7 @@ def extract_match(
         "damage": damage_table(match_id, info),
     }
     item_costs = {i: (m.cost, m.slot) for i, m in assets.items.items()} if assets else {}
-    tables["player_features"] = player_features(
+    tables["player_features"] = player_features(  # also adds tables["fights"]
         match_id, info, tables, decoded, item_costs, assets.abilities if assets else {}, geom.objective_positions
     )
     return tables

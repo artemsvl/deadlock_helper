@@ -1,6 +1,9 @@
 """Group a hero's games into playstyles by what players did (items, ability focus,
 damage type, movement, income mix), not by how well they did it.
 
+Two levels: families (the main split, usually gun vs spirit vs tanky) and variants inside
+each family (e.g. jungles early vs stays in lane, which ability gets maxed first).
+
 Each style is described with its core build by phase, ability focus, a game plan in
 numbers (when they leave lane, how much they jungle, item timings), the in-game builds
 its players picked, and example games to replay.
@@ -30,6 +33,9 @@ MIN_ITEM_RATE = 0.10
 MAX_ITEMS = 30
 MIN_GAMES = 60
 MIN_STYLE_SHARE = 0.10
+MIN_VARIANT_GAMES = 30
+MIN_VARIANT_SHARE = 0.15  # of the family
+MIN_VARIANT_GAIN = 0.02  # silhouette above the shuffled-data baseline
 SPEND_LABEL = {"weapon": "Gun", "vitality": "Tanky", "spirit": "Spirit"}
 PLAN_METRICS = [
     "left_lane_s", "nw_10", "first_3200_s", "first_6400_s", "jungle_0_10", "other_lane_10_20",
@@ -48,14 +54,21 @@ class HeroStyles:
     scaler: StandardScaler | None = None
     item_weight: float = 1.0
     pca: PCA | None = None
-    kmeans: KMeans | None = None
+    kmeans: KMeans | None = None  # families
+    sub_models: dict[int, KMeans | None] = field(default_factory=dict)  # variants per family
+    leaf_index: dict[tuple[int, int], int] = field(default_factory=dict)
+    labels: np.ndarray | None = None  # style index per training game (same order as the features)
+    families: list[dict[str, Any]] = field(default_factory=list)
 
     def assign(self, features: dict[str, Any], bought: dict[int, int]) -> int:
         """Index of the style closest to one game (features row + item -> first buy time)."""
-        if self.kmeans is None:
+        if self.pca is None or not self.leaf_index:
             return 0
         z = self.pca.transform(self._matrix([features], [bought]))
-        return int(self.kmeans.predict(z)[0])
+        family = int(self.kmeans.predict(z)[0]) if self.kmeans is not None else 0
+        sub = self.sub_models.get(family)
+        variant = int(sub.predict(z)[0]) if sub is not None else 0
+        return self.leaf_index.get((family, variant), 0)
 
     def _matrix(self, rows: list[dict[str, Any]], bought: list[dict[int, int]]) -> np.ndarray:
         num = np.array([[_num(r.get(c), self.medians.get(c, 0.0)) for c in STYLE_NUMERIC] for r in rows])
@@ -89,8 +102,11 @@ def fit_hero_styles(
     medians = {c: float(feats[c].drop_nulls().median() or 0.0) for c in STYLE_NUMERIC}
     hs = HeroStyles(hero_id=hero_id, games=n, silhouette=None, styles=[], medians=medians)
     if n < MIN_GAMES:
-        hs.styles = [_describe(feats, bought_df, rates, n, item_meta, ability_names, build_names, medians)]
+        hs.styles = [{"index": 0, "family": "All games", "variant": "main",
+                      **_describe(feats, bought_df, rates, n, item_meta, ability_names, build_names, medians)}]
         hs.styles[0]["name"] = "All games"
+        hs.labels = np.zeros(n, dtype=int)
+        hs.leaf_index = {(0, 0): 0}
         return hs
 
     hs.item_ids = (
@@ -118,25 +134,114 @@ def fit_hero_styles(
         sil = float(silhouette_score(z, km.labels_, sample_size=min(2000, n), random_state=0))
         if best is None or sil > best[0]:
             best = (sil, km)
-    if best is None:
-        hs.styles = [_describe(feats, bought_df, rates, n, item_meta, ability_names, build_names, medians)]
-        hs.styles[0]["name"] = "One main style"
-        return hs
+    if best is not None:
+        hs.silhouette, hs.kmeans = best
+        family_labels = hs.kmeans.labels_
+    else:
+        family_labels = np.zeros(n, dtype=int)
+    n_families = int(family_labels.max()) + 1
 
-    hs.silhouette, hs.kmeans = best
-    labels = hs.kmeans.labels_
-    centroid_dist = np.linalg.norm(z - hs.kmeans.cluster_centers_[labels], axis=1)
-    feats = feats.with_columns(style=pl.Series(labels), centroid_dist=pl.Series(centroid_dist))
-    styles = []
-    for c in range(hs.kmeans.n_clusters):
-        members = feats.filter(pl.col("style") == c)
-        styles.append(
-            {"index": c, **_describe(members, bought_df, rates, n, item_meta, ability_names, build_names, medians)}
-        )
-    _name_styles(styles)
-    styles.sort(key=lambda s: -s["share"])
-    hs.styles = styles
+    # variants inside each family
+    leaves: list[tuple[int, int, np.ndarray]] = []
+    for c in range(n_families):
+        idx = np.flatnonzero(family_labels == c)
+        sub_best = None
+        if len(idx) >= 2 * MIN_VARIANT_GAMES:
+            for k in (2, 3):
+                km = KMeans(n_clusters=k, n_init=10, random_state=0).fit(z[idx])
+                sizes = np.bincount(km.labels_, minlength=k)
+                if sizes.min() < max(MIN_VARIANT_GAMES, MIN_VARIANT_SHARE * len(idx)):
+                    continue
+                sil = float(silhouette_score(z[idx], km.labels_, sample_size=min(2000, len(idx)), random_state=0))
+                # real structure must beat the same clustering on column-shuffled (structureless) data
+                if sil - _null_silhouette(z[idx], k) >= MIN_VARIANT_GAIN and (sub_best is None or sil > sub_best[0]):
+                    sub_best = (sil, km)
+        hs.sub_models[c] = sub_best[1] if sub_best else None
+        sub_labels = sub_best[1].labels_ if sub_best else np.zeros(len(idx), dtype=int)
+        for v in range(int(sub_labels.max()) + 1):
+            leaves.append((c, v, idx[sub_labels == v]))
+
+    labels = np.empty(n, dtype=int)
+    centroid_dist = np.empty(n)
+    for i, (c, v, members) in enumerate(leaves):
+        hs.leaf_index[(c, v)] = i
+        labels[members] = i
+        centroid_dist[members] = np.linalg.norm(z[members] - z[members].mean(axis=0), axis=1)
+    hs.labels = labels
+    feats = feats.with_columns(style=pl.Series(labels), family=pl.Series(family_labels), centroid_dist=pl.Series(centroid_dist))
+    item_name = lambda i: (item_meta.get(i) or {}).get("name") or str(i)  # noqa: E731
+
+    families = []
+    for c in range(n_families):
+        fam = feats.filter(pl.col("family") == c)
+        fam_desc = _describe(fam, bought_df, rates, n, item_meta, ability_names, build_names, medians)
+        fam_medians = {col: float(fam[col].drop_nulls().median() or 0.0) for col in STYLE_NUMERIC}
+        fam_rates = bought_df.join(fam.select("match_id", "player_slot"), on=["match_id", "player_slot"]).group_by("item_id").agg(
+            rate=(pl.len() / fam.height))
+        variants = []
+        family_leaves = [i for i, (cc, _, _) in enumerate(leaves) if cc == c]
+        for i in family_leaves:
+            if len(family_leaves) == 1:  # no siblings: describe against the whole hero
+                d = dict(fam_desc)
+            else:  # describe against sibling variants
+                leaf = feats.filter(pl.col("style") == i)
+                d = _describe(leaf, bought_df, fam_rates, n, item_meta, ability_names, build_names, fam_medians)
+            d.update(index=i, family_index=c)
+            variants.append(d)
+        families.append({"index": c, **fam_desc, "variants": variants})
+    _name_styles(families)
+    for fam in families:
+        _name_variants(fam["variants"], item_name, fam["name"])
+        for v in fam["variants"]:
+            v["family"] = fam["name"]
+            v["name"] = fam["name"] if len(fam["variants"]) == 1 else f"{fam['name']}: {v['variant']}"
+    families.sort(key=lambda f: -f["share"])
+    hs.families = [{k: f[k] for k in ("index", "name", "games", "share", "win_rate", "lean", "spend")} | {
+        "styles": [v["index"] for v in f["variants"]]} for f in families]
+    hs.styles = [v for f in families for v in sorted(f["variants"], key=lambda v: -v["share"])]
     return hs
+
+
+def _null_silhouette(z: np.ndarray, k: int) -> float:
+    rng = np.random.default_rng(0)
+    shuffled = np.column_stack([rng.permutation(z[:, j]) for j in range(z.shape[1])])
+    km = KMeans(n_clusters=k, n_init=4, random_state=0).fit(shuffled)
+    return float(silhouette_score(shuffled, km.labels_, sample_size=min(2000, len(z)), random_state=0))
+
+
+def _name_variants(variants: list[dict[str, Any]], item_name, family_name: str = "") -> None:
+    """Name variants by what differs from their sibling variants (not from the whole hero)."""
+    if len(variants) == 1:
+        variants[0]["variant"] = "main"
+        return
+    focuses = Counter(v["ability_focus"]["name"] for v in variants)
+    for v in variants:
+        focus = v["ability_focus"]["name"]
+        if v["jungle_delta"] >= 0.03:
+            label = "jungles early"
+        elif v["roam_delta"] >= 0.04:
+            label = "roams more"
+        elif v["roam_delta"] <= -0.04 and v["jungle_delta"] <= 0:
+            label = "stays in lane"
+        elif v["lean"] in ("weapon", "vitality", "spirit"):
+            label = {"weapon": "more gun", "vitality": "tankier", "spirit": "more spirit"}[v["lean"]]
+        elif focus and focuses[focus] == 1 and focus not in family_name:
+            label = f"{focus} first"
+        elif v["signature"]:
+            label = f"with {item_name(v['signature'][0]['item_id'])}"
+        else:
+            label = "core"
+        v["variant"] = label
+    counts = Counter(v["variant"] for v in variants)
+    for v in variants:
+        if counts[v["variant"]] > 1 and v["signature"]:
+            extra = item_name(v["signature"][0]["item_id"])
+            if extra not in v["variant"]:
+                v["variant"] = f"{v['variant']}, with {extra}"
+    counts = Counter(v["variant"] for v in variants)
+    for i, v in enumerate(sorted(variants, key=lambda v: -v["share"])):
+        if counts[v["variant"]] > 1:
+            v["variant"] += f" ({'ABCD'[i]})"
 
 
 def _bought_maps(feats: pl.DataFrame, bought_df: pl.DataFrame) -> list[dict[int, int]]:

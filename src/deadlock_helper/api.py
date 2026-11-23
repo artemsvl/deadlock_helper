@@ -112,15 +112,23 @@ class Client:
         return (await self.get(path, params)).json()
 
 
-def get_json_sync(path_or_url: str, timeout: float = 60.0) -> Any:
-    """Blocking one-off GET for static assets."""
-    url = path_or_url if path_or_url.startswith("http") else API_BASE + path_or_url
-    r = httpx.get(url, headers={"User-Agent": USER_AGENT}, timeout=timeout, follow_redirects=True)
+# Synchronous helpers bind to IPv4: on some networks httpx's sync client tries the API's IPv6
+# address first and hangs ~60 s before falling back (the async client races both families).
+_SYNC_TRANSPORT = httpx.HTTPTransport(local_address="0.0.0.0", retries=1)
+
+
+def _sync_get(url: str, timeout: float) -> httpx.Response:
+    with httpx.Client(transport=_SYNC_TRANSPORT, headers={"User-Agent": USER_AGENT}, timeout=timeout, follow_redirects=True) as c:
+        r = c.get(url)
     r.raise_for_status()
-    return r.json()
+    return r
+
+
+def get_json_sync(path_or_url: str, timeout: float = 60.0) -> Any:
+    """Blocking one-off GET for static assets and small lookups."""
+    url = path_or_url if path_or_url.startswith("http") else API_BASE + path_or_url
+    return _sync_get(url, timeout).json()
 
 
 def get_bytes_sync(url: str, timeout: float = 60.0) -> bytes:
-    r = httpx.get(url, headers={"User-Agent": USER_AGENT}, timeout=timeout, follow_redirects=True)
-    r.raise_for_status()
-    return r.content
+    return _sync_get(url, timeout).content

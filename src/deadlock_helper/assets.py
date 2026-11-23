@@ -90,3 +90,35 @@ class Assets:
 
     def hero_name(self, hero_id: int) -> str:
         return self.heroes.get(hero_id, f"hero#{hero_id}")
+
+
+# Game UI files used by the web UI (fonts, textures, shop card backers, HUD bits).
+UI_FONTS = ["retaildemo-medium.otf", "retaildemo-semibold.otf", "retaildemo-bold.otf",
+            "retailtextdemo-regular.otf", "retailtextdemo-bold.otf"]
+UI_IMAGES = ["main_menu/background_nyc_cityscape_bw.png", "main_menu/graphic_cityscape.png", "main_menu/grain.png",
+             "hud/ability_point_indicator.png", "hud/ability_point_indicator_active.png", "hud/ability_upgrade_check.png",
+             "shop/card_backer.png"] + [
+    f"shop/catalog/cards/card_backer_{cat}_t{t}.png" for cat in ("weapon", "vitality", "spirit") for t in (1, 2, 3, 4)
+] + [f"tooltips/items/tooltip_backer_{cat}.png" for cat in ("weapon", "vitality", "spirit")]
+
+
+def ensure_ui_assets(paths: Paths) -> Path:
+    """Download the game UI files the web UI uses into data/assets/ui (once)."""
+    out = paths.assets / "ui"
+    missing_fonts = [f for f in UI_FONTS if not (out / "fonts" / f).exists()]
+    missing_images = [p for p in UI_IMAGES if not (out / p.replace("/", "__")).exists()]
+    if not missing_fonts and not missing_images:
+        return out
+    (out / "fonts").mkdir(parents=True, exist_ok=True)
+    if missing_fonts:
+        index = get_json_sync("/v1/assets/fonts")
+        for f in missing_fonts:
+            (out / "fonts" / f).write_bytes(get_bytes_sync(index[f]))
+    if missing_images:
+        index = get_json_sync("/v1/assets/images")
+        for p in missing_images:
+            node: Any = index
+            for part in p.split("/"):
+                node = node[part]
+            (out / p.replace("/", "__")).write_bytes(get_bytes_sync(node))
+    return out

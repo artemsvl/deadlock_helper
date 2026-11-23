@@ -30,10 +30,11 @@ export async function renderReplay(view, matchId, params = new URLSearchParams()
     team: [cssVar("--amber"), cssVar("--sapphire")],
     zones: data.zones.map((z) => cssVar(ZONE_VARS[z])),
     street: cssVar("--street"),
-    brass: cssVar("--brass"),
-    bg: cssVar("--bg"),
-    ink: cssVar("--ink"),
+    brass: cssVar("--stamp"),
+    bg: cssVar("--soot"),
+    ink: cssVar("--bone"),
   };
+  const initialSlot = params.get("slot") ? Number(params.get("slot")) : null;
   const state = { t: startT, playing: false, speed: 16, selected: null, lastSecond: -1 };
 
   // ---------------------------------------------------------------- per-player lookups
@@ -65,7 +66,7 @@ export async function renderReplay(view, matchId, params = new URLSearchParams()
   const m = data.match;
   const head = h("div", { class: "page-head" },
     h("div", {},
-      h("a", { class: "back", href: "#/" }, "All matches"),
+      h("a", { class: "back", href: "javascript:history.back()" }, "Back"),
       h("h1", {}, `Match ${m.match_id}`)),
     h("dl", { class: "stats", style: { flex: "1 1 32rem", marginTop: 0 } },
       h("div", {}, h("dt", {}, "Played"), h("dd", {}, dateTime(m.start_time))),
@@ -89,35 +90,33 @@ export async function renderReplay(view, matchId, params = new URLSearchParams()
   const transport = h("div", { class: "transport" }, playBtn, clockEl, scrub, speedGroup);
   const keys = h("p", { class: "keys" }, "Space plays or pauses. Arrow keys step 5 seconds, with Shift 30. Click a player to follow them.");
 
-  // players panel
+  // players panel: compact rows; the selected player gets a detail card with their inventory
   const rows = {};
   const teamBlocks = [0, 1].map((team) => {
     const block = h("section", { class: `team-block team-${team}` },
       h("h2", {}, TEAM_NAMES[team], h("span", { class: "result" }, m.winning_team === team ? "won" : "lost")));
     for (const p of players.filter((pp) => pp.team === team)) {
       const r = {
-        kd: h("span", { class: "stat", "data-tip": `Final K/D/A ${p.kills}/${p.deaths}/${p.assists}` }),
-        souls: h("span", { class: "stat", "data-tip": "Net worth (souls), interpolated between snapshots" }),
-        zone: h("span", { class: "zone" }),
+        zdot: h("span", { class: "zdot" }),
+        souls: h("span", { class: "stat", "data-tip": "Souls (net worth) at this moment" }),
         inv: h("div", { class: "inv" }),
         invKey: "",
       };
-      const lb = p.lb_rank != null ? `#${p.lb_rank} ${p.lb_region}` : null;
       r.el = h("div", {
         class: "prow", role: "button", tabindex: 0, "aria-pressed": "false",
         onclick: () => select(p.player_slot),
         onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); select(p.player_slot); } },
       },
         heroIcon(meta, p.hero_id, { team }),
-        h("div", { class: "name" }, heroName(meta, p.hero_id),
-          h("small", {}, [p.lane_name ? `${p.lane_name} lane` : null, lb].filter(Boolean).join(", "))),
-        r.kd, r.souls, r.zone, r.inv);
+        h("div", { class: "name" }, r.zdot, heroName(meta, p.hero_id)),
+        r.souls, r.inv);
       rows[p.player_slot] = r;
       block.append(r.el);
     }
     return block;
   });
-  const panel = h("div", { class: "panel" }, teamBlocks);
+  const detail = h("div", { class: "detail" });
+  const panel = h("div", { class: "panel-col" }, detail, teamBlocks);
 
   // timeline
   const order = [...players].sort((a, b) => a.team - b.team);
@@ -130,6 +129,13 @@ export async function renderReplay(view, matchId, params = new URLSearchParams()
       i > 0 && p.team !== order[i - 1].team ? h("span") : null,
       h("div", {}, heroIcon(meta, p.hero_id, { team: p.team, small: true }), heroName(meta, p.hero_id)),
     ]));
+  const fightBar = h("div", { class: "tl-fights", "aria-label": "Team fights" },
+    (data.fights ?? []).map(([a, b, winner]) => h("span", {
+      class: `tl-fight team-${winner ?? "x"}`,
+      style: { left: `${(a / dur) * 100}%`, width: `${Math.max(0.4, ((b - a + 1) / dur) * 100)}%` },
+      "data-tip": `Team fight ${clock(a)}–${clock(b)}${winner != null ? `, won by ${TEAM_NAMES[winner]}` : ", even"}`,
+      onclick: () => setTime(Math.max(0, a - 5)),
+    })));
   const axis = h("div", { class: "tl-axis" });
   for (let min = 0; min * 60 <= dur; min += 5) {
     axis.append(h("span", { style: { left: `${((min * 60) / dur) * 100}%` } }, `${min}`));
@@ -138,7 +144,7 @@ export async function renderReplay(view, matchId, params = new URLSearchParams()
     h("div", { class: "timeline-head" },
       h("h2", {}, "Where each player was"),
       h("div", { class: "legend" }, data.zones.map((z, i) => h("span", {}, swatch(colors.zones[i]), z)))),
-    h("div", { class: "tl-grid" }, labels, h("div", {}, tlWrap, axis)),
+    h("div", { class: "tl-grid" }, h("span", { class: "tl-fight-label" }, "Team fights"), fightBar, labels, h("div", {}, tlWrap, axis)),
     h("p", { class: "keys", style: { marginTop: "0.3rem" } }, "Game minute. Click or drag to jump to a moment."));
 
   const layout = h("div", { class: "replay" },
@@ -310,10 +316,10 @@ export async function renderReplay(view, matchId, params = new URLSearchParams()
   function updatePanel(sec) {
     for (const p of players) {
       const r = rows[p.player_slot];
-      r.kd.textContent = `${countUpTo(kills[p.player_slot], sec)}/${countUpTo(deaths[p.player_slot], sec)}`;
       r.souls.textContent = souls(soulsAt(p.player_slot, sec));
       const z = zoneAt(p.player_slot, sec);
-      r.zone.replaceChildren(swatch(colors.zones[z]), data.zones[z]);
+      r.zdot.style.background = colors.zones[z];
+      r.zdot.setAttribute("data-tip", data.zones[z]);
       const owned = ownedAt(p.player_slot, sec);
       const key = owned.map((o) => o[0]).join(",");
       if (key !== r.invKey) {
@@ -322,6 +328,35 @@ export async function renderReplay(view, matchId, params = new URLSearchParams()
           itemIcon(meta, id, `${meta.items[id]?.name ?? id}\nbought at ${clock(bought)}`)));
       }
     }
+    updateDetail(sec);
+  }
+
+  function updateDetail(sec) {
+    const p = players.find((pp) => pp.player_slot === state.selected);
+    if (!p) {
+      detail.replaceChildren(h("p", { class: "muted small" }, "Click a player to follow them on the map and see their inventory."));
+      return;
+    }
+    const owned = ownedAt(p.player_slot, sec);
+    const groups = { weapon: [], vitality: [], spirit: [] };
+    for (const o of owned) (groups[meta.items[o[0]]?.slot] ?? groups.weapon).push(o);
+    const z = zoneAt(p.player_slot, sec);
+    const lb = p.lb_rank != null ? `leaderboard #${p.lb_rank} ${p.lb_region}` : null;
+    detail.replaceChildren(
+      h("div", { class: "detail-head" }, heroIcon(meta, p.hero_id, { team: p.team }),
+        h("div", {}, h("h3", {}, heroName(meta, p.hero_id)),
+          h("div", { class: "small muted" }, [p.lane_name ? `${p.lane_name} lane` : null, lb].filter(Boolean).join(", ")))),
+      h("div", { class: "facts" },
+        h("span", {}, h("b", {}, `${countUpTo(kills[p.player_slot], sec)}/${countUpTo(deaths[p.player_slot], sec)}`), " K/D so far"),
+        h("span", {}, h("b", {}, souls(soulsAt(p.player_slot, sec))), " souls"),
+        h("span", {}, swatch(colors.zones[z]), data.zones[z])),
+      h("div", { class: "inv-groups" }, Object.entries(groups).map(([cat, list]) =>
+        h("div", { class: "inv-group" }, cat,
+          h("div", { class: "icons" }, list.length ? list.map(([id, bought]) => {
+            const icon = itemIcon(meta, id, `${meta.items[id]?.name ?? id}\nbought at ${clock(bought)}`);
+            icon.classList.add(`cat-${cat}`);
+            return icon;
+          }) : h("span", { class: "muted" }, "–"))))));
   }
 
   function syncUi(force = false) {
@@ -352,9 +387,10 @@ export async function renderReplay(view, matchId, params = new URLSearchParams()
     state.speed = s;
     speedBtns.forEach((b, i) => b.setAttribute("aria-pressed", String(SPEEDS[i] === s)));
   }
-  function select(slot) {
-    state.selected = state.selected === slot ? null : slot;
+  function select(slot, toggle = true) {
+    state.selected = toggle && state.selected === slot ? null : slot;
     for (const [s, r] of Object.entries(rows)) r.el.setAttribute("aria-pressed", String(Number(s) === state.selected));
+    updateDetail(Math.floor(state.t));
     drawTimeline();
     draw();
   }
@@ -396,6 +432,7 @@ export async function renderReplay(view, matchId, params = new URLSearchParams()
   observer.observe(canvas);
   observer.observe(tlWrap);
   await document.fonts?.ready;
+  if (initialSlot != null && rows[initialSlot]) select(initialSlot, false);
   resize();
   syncUi(true);
 

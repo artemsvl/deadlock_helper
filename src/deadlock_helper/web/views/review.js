@@ -1,158 +1,114 @@
 // Match review: your game vs leaderboard players on the same hero and playstyle.
-import { api, clock, dateTime, getMeta, h, heroIcon, itemIcon, pct, souls } from "../ui.js";
+import { api, claudeBlock, clock, dateTime, fmtValue, getMeta, h, heroBanner, itemIcon, ordinal, pbar, pct, souls, stamp, tabs } from "../ui.js";
 
 const ZONE_LABEL = {
   lane_own: "own lane", lane_other: "other lane", jungle_own: "own jungle", jungle_enemy: "enemy jungle",
   base_own: "own base", base_enemy: "enemy base", dead: "–",
 };
+const VERDICT_TEXT = { improve: "below most top players", strength: "better than most top players", typical: "in their usual range", style: "" };
+const TABS = [["summary", "Summary"], ["fights", "Fights"], ["deaths", "Deaths"], ["items", "Items"], ["numbers", "All numbers"]];
 
-const VERDICT_TEXT = {
-  improve: "below most top players",
-  strength: "better than most top players",
-  typical: "in their usual range",
-  style: "",
-};
-
-function fmt(value, unit) {
-  if (value == null) return "–";
-  if (unit === "souls") return value < 0 ? `−${souls(-value)}` : souls(value);
-  if (unit === "pct") return pct(value);
-  if (unit === "time") return clock(value);
-  if (unit === "count") return String(Math.round(value));
-  return Math.round(value).toLocaleString();
-}
-
-function pbar(c) {
-  if (c.percentile == null) return h("span", { class: "muted" }, "not enough data");
-  const left = Math.round(c.percentile * 100);
-  return h("div", {
-    class: `pbar v-${c.verdict}`, role: "img",
-    "aria-label": `Your value is above ${left}% of top players' games`,
-    "data-tip": `Above ${left}% of top players' games\nMiddle half: ${fmt(c.p25, c.unit)} to ${fmt(c.p75, c.unit)}`,
-  },
-    h("span", { class: "band", style: { left: "25%", width: "50%" } }),
-    h("span", { class: "mid", style: { left: "50%" } }),
-    h("span", { class: "mark", style: { left: `${left}%` } }));
-}
-
-function metricRow(c) {
-  return h("tr", {},
-    h("td", {}, h("div", { class: "mlabel" }, c.label), c.why ? h("small", { class: "muted" }, c.why) : null),
-    h("td", { class: "num strong" }, fmt(c.value, c.unit)),
-    h("td", { class: "num" }, fmt(c.median, c.unit)),
-    h("td", { class: "pcell" }, pbar(c)),
-    h("td", { class: `verdict v-${c.verdict}` }, VERDICT_TEXT[c.verdict] ?? ""));
-}
-
-function metricTable(rows) {
-  return h("table", { class: "table metrics" },
-    h("thead", {}, h("tr", {}, h("th", {}, "Measure"), h("th", { class: "num" }, "You"),
-      h("th", { class: "num" }, "Top players"), h("th", {}, "Where you land"), h("th", {}, ""))),
-    h("tbody", {}, rows.map(metricRow)));
-}
-
-// Minimal Markdown for the written review: ## headings, bullets, numbered lists, **bold**,
-// and mm:ss times turned into replay links.
-function renderMarkdown(md, matchId) {
-  const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
-  const inline = (s) => esc(s)
-    .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
-    .replace(/\b(\d{1,2}):([0-5]\d)\b/g, (m, mm, ss) => `<a href="#/match/${matchId}?t=${Math.max(0, Number(mm) * 60 + Number(ss) - 10)}">${m}</a>`);
-  const out = [];
-  let list = null;
-  const close = () => { if (list) { out.push(`</${list}>`); list = null; } };
-  for (const raw of md.split("\n")) {
-    const line = raw.trimEnd();
-    let m;
-    if ((m = line.match(/^#{1,4}\s+(.*)/))) { close(); out.push(`<h3>${inline(m[1])}</h3>`); }
-    else if ((m = line.match(/^\s*[-*]\s+(.*)/))) { if (list !== "ul") { close(); out.push("<ul>"); list = "ul"; } out.push(`<li>${inline(m[1])}</li>`); }
-    else if ((m = line.match(/^\s*\d+\.\s+(.*)/))) { if (list !== "ol") { close(); out.push("<ol>"); list = "ol"; } out.push(`<li>${inline(m[1])}</li>`); }
-    else if (!line.trim()) { close(); }
-    else { close(); out.push(`<p>${inline(line)}</p>`); }
-  }
-  close();
-  const div = h("div", { class: "prose" });
-  div.innerHTML = out.join("");
-  return div;
-}
-
-export async function renderReview(view, matchId, accountId) {
+export async function renderReview(view, matchId, accountId, params) {
   const [meta, r] = await Promise.all([getMeta(), api(`/api/review/${matchId}/${accountId}`)]);
   const p = r.player;
-  const comparisons = Object.fromEntries(r.comparisons.map((c) => [c.key, c]));
+  const tab = TABS.some(([k]) => k === params?.get("tab")) ? params.get("tab") : "summary";
+  const base = `#/review/${matchId}/${accountId}`;
 
-  const head = h("div", { class: "page-head review-head" },
-    h("div", { class: "who" },
-      h("a", { class: "back", href: `#/player/${accountId}` }, "My matches"),
-      h("div", { class: "item-cell" }, heroIcon(meta, p.hero_id, { team: p.team }),
-        h("h1", {}, `${p.hero}, ${r.match.won ? "won" : "lost"}`))),
-    h("dl", { class: "stats", style: { flex: "1 1 30rem", marginTop: 0 } },
-      h("div", {}, h("dt", {}, "Played"), h("dd", {}, dateTime(r.match.start_time))),
-      h("div", {}, h("dt", {}, "Length"), h("dd", {}, clock(r.match.duration_s))),
-      h("div", {}, h("dt", {}, "K/D/A"), h("dd", {}, `${p.kills}/${p.deaths}/${p.assists}`)),
-      h("div", {}, h("dt", {}, "Souls"), h("dd", {}, souls(p.net_worth))),
-      h("div", {}, h("dt", {}, "Lane"), h("dd", {}, p.lane ?? "–"))));
+  const head = heroBanner(meta, p.hero_id, {
+    back: h("a", { class: "back", href: "#/" }, "My games"),
+    after: h("div", { class: "sub" },
+      stamp(r.match.won ? "Won" : "Lost", { won: r.match.won }),
+      h("span", {}, h("b", {}, `${p.kills}/${p.deaths}/${p.assists}`), " K/D/A"),
+      h("span", {}, h("b", {}, souls(p.net_worth)), " souls"),
+      h("span", {}, h("b", {}, clock(r.match.duration_s)), " long"),
+      p.lane ? h("span", {}, h("b", {}, p.lane), " lane") : null,
+      h("span", {}, dateTime(r.match.start_time)),
+      h("a", { class: "chip", href: `#/match/${matchId}?slot=${p.slot}` }, "Open replay")),
+  });
 
-  const style = r.style;
+  const panes = { summary: summaryPane, fights: fightsPane, deaths: deathsPane, items: itemsPane, numbers: numbersPane };
+  view.replaceChildren(head, tabs(TABS, tab, (k) => (k === "summary" ? base : `${base}?tab=${k}`)), panes[tab](r, meta, matchId, accountId));
+  view.style.setProperty("--hero", meta.heroes[p.hero_id]?.color ?? "");
+  return null;
+}
+
+function olderNote(r, meta) {
   const older = meta.dataset?.first && new Date(String(r.match.start_time).replace(" ", "T")) < new Date(String(meta.dataset.first).replace(" ", "T"));
-  const context = h("section", { class: "section" },
-    older ? h("p", { class: "error", style: { padding: "0 0 0.6rem" } },
-      "This match is older than the benchmark games, possibly from an earlier patch. Item and build comparisons may not apply.") : null,
-    h("p", { class: "lede" },
-      style ? [
-        `Closest playstyle among top ${p.hero} players: `, h("strong", {}, style.name),
-        ` (${pct(style.share)} of their games, ${pct(style.win_rate)} won). `,
-        style.others.length ? `Other styles: ${style.others.map((o) => `${o.name} (${pct(o.share)}, ${pct(o.win_rate)} won)`).join("; ")}. ` : "",
-      ] : "",
-      `Compared with ${r.reference.games} games by ${r.reference.label}. `,
-      h("a", { href: `#/heroes/${p.hero_id}` }, `See all ${p.hero} playstyles`), ", ",
-      h("a", { href: `#/match/${matchId}` }, "open the replay"), "."));
+  return older ? h("p", { class: "error", style: { padding: "0 0 1rem" } },
+    "This match is older than the benchmark games, possibly from an earlier patch. Build comparisons may not apply.") : null;
+}
 
-  // written review
-  const coachBody = h("div", {});
-  const coach = h("section", { class: "section coach" }, h("h2", {}, "Written review"), coachBody);
-  const writeBtn = (label, refresh) => {
-    const btn = h("button", { class: `btn${refresh ? "" : " primary"}`, type: "button" }, label);
-    btn.addEventListener("click", () => write(btn, refresh));
-    return btn;
-  };
-  const showText = (text) => coachBody.replaceChildren(renderMarkdown(text, matchId),
-    h("p", { class: "muted small" }, "Written by Claude from the numbers on this page. Times link to the replay."),
-    r.coach_available ? writeBtn("Write it again", true) : null);
-  async function write(btn, refresh) {
-      btn.disabled = true;
-      coachBody.replaceChildren(h("p", { class: "loading", style: { padding: "0.5rem 0" } }, "Writing the review, usually 20–40 seconds…"));
-      try {
-        const res = await fetch(`/api/review/${matchId}/${accountId}/coach${refresh ? "?refresh=true" : ""}`, { method: "POST" });
-        const body = await res.json();
-        if (!res.ok) throw new Error(body.detail ?? res.statusText);
-        showText(body.text);
-      } catch (err) {
-        btn.disabled = false;
-        coachBody.replaceChildren(h("p", { class: "error", style: { padding: "0.5rem 0" } }, `Couldn't write the review: ${err.message}`), btn);
-      }
-  }
-  if (r.coach_text) showText(r.coach_text);
-  else if (r.coach_available) {
-    coachBody.replaceChildren(h("p", { class: "muted" }, "Turns the comparison below into three concrete things to change, with replay times."),
-      writeBtn("Write review with Claude", false));
-  } else {
-    coachBody.replaceChildren(h("p", { class: "muted" }, "Add ANTHROPIC_API_KEY to .env and restart the server to get a written review."));
-  }
+function summaryPane(r, meta, matchId, accountId) {
+  const byKey = Object.fromEntries(r.comparisons.map((c) => [c.key, c]));
+  const gaps = r.improve.slice(0, 4).map((k) => byKey[k]);
+  const style = r.style;
+  const context = style ? h("p", { class: "lede", style: { marginBottom: "1.25rem" } },
+    "Played closest to the ", h("strong", {}, style.name), ` style (${pct(style.share)} of top players' ${r.player.hero} games). `,
+    `Compared with ${r.reference.games} games by ${r.reference.label}`,
+    r.peers ? ` and ${r.peers.games} games by ${r.peers.label}.` : ".") : null;
 
-  // gaps + strengths
-  const gaps = r.improve.slice(0, 6).map((k) => comparisons[k]);
-  const strengths = r.strengths.slice(0, 4).map((k) => comparisons[k]);
-  const summary = h("section", { class: "section" },
-    h("h2", {}, "Biggest gaps"),
-    gaps.length ? metricTable(gaps) : h("p", { class: "muted" }, "Nothing stands out below the benchmark."),
-    strengths.length ? [h("h2", { style: { marginTop: "1.5rem" } }, "Strengths"), metricTable(strengths)] : null);
+  const written = claudeBlock({
+    text: r.coach_text, available: r.coach_available, url: `/api/review/${matchId}/${accountId}/coach`, matchId,
+    intro: "Turns the numbers into three concrete things to change, with replay times.",
+    buttonLabel: "Write review with Claude", waitText: "Writing the review, usually 20–40 seconds…",
+    footer: "Written by Claude from the numbers in this review. Times open the replay.",
+  });
 
-  // deaths
-  const deaths = h("section", { class: "section" },
-    h("h2", {}, `Deaths (${r.deaths.length})`),
-    h("p", { class: "lede" }, "Near = within about 1,500 units when you died. Times open the replay 10 seconds earlier."),
-    r.deaths.length ? h("table", { class: "table" },
+  const gapList = h("div", { class: "panel" },
+    h("h3", { style: { marginBottom: "0.9rem" } }, "Biggest gaps"),
+    gaps.length ? h("div", { class: "gap-list" }, gaps.map((c) => h("div", { class: "gap" },
+      h("div", { class: "top" }, h("span", { class: "label" }, c.label),
+        h("span", { class: "vals" }, "you ", h("b", {}, fmtValue(c.value, c.unit)),
+          c.peer_median != null ? ["   your level ", fmtValue(c.peer_median, c.unit)] : null,
+          "   top ", fmtValue(c.median, c.unit))),
+      pbar(c)))) : h("p", { class: "muted" }, "Nothing clearly below the benchmark."),
+    h("p", { class: "small muted", style: { marginTop: "0.9rem" } }, "Dot: where your game lands among top players' games. Grey band: their middle half. \"Your level\" is the median of recent games by players you get matched with."));
+
+  const lobby = r.lobby?.metrics?.length ? h("div", { class: "panel", style: { marginTop: "1rem" } },
+    h("h3", { style: { marginBottom: "0.7rem" } }, "In this lobby"),
+    h("ul", { class: "rank-list" }, r.lobby.metrics.map((m) =>
+      h("li", {}, m.label, h("span", {}, h("b", {}, ordinal(m.rank)), ` of ${m.of}`)))),
+    r.lobby.lane_opponents?.length ? h("p", { class: "small muted", style: { marginTop: "0.8rem" } },
+      `Lane opponents at 10:00: ${r.lobby.lane_opponents.map((o) => `${o.hero} ${souls(o.nw_10)}`).join(", ")}; you ${souls(byKey.nw_10?.value)}.`) : null) : null;
+
+  return h("div", {}, olderNote(r, meta), context, h("div", { class: "split" }, written, h("div", {}, gapList, lobby)));
+}
+
+const FIGHT_STATUS = {
+  fought: ["Fought", ""], died: ["Fought, died", "down"], "died first": ["Died first", "down"],
+  dead: ["Dead already", "muted"], elsewhere: ["Not there", "down"],
+};
+
+function fightsPane(r, _meta, matchId) {
+  const fights = r.fights ?? [];
+  if (!fights.length) return h("p", { class: "muted" }, "No team fights detected in this match.");
+  const there = fights.filter((f) => ["fought", "died", "died first"].includes(f.you)).length;
+  const first = fights.filter((f) => f.you === "died first").length;
+  const won = fights.filter((f) => f.result === "won").length;
+  return h("div", {},
+    h("p", { class: "lede", style: { marginBottom: "1rem" } },
+      `${fights.length} team fights (6+ heroes in combat, at least 2 per side). You were in ${there}, died first on your team in ${first}, and your team won ${won}. ` +
+      "Times open the replay 10 seconds before the fight."),
+    h("table", { class: "table" },
+      h("thead", {}, h("tr", {}, h("th", {}, "When"), h("th", {}, "You"), h("th", { class: "num" }, "Heroes"),
+        h("th", { class: "num" }, "Kills / losses"), h("th", {}, "Result"), h("th", {}, "First to die"))),
+      h("tbody", {}, fights.map((f) => {
+        const [label, cls] = FIGHT_STATUS[f.you] ?? [f.you, ""];
+        return h("tr", {},
+          h("td", {}, h("a", { href: `#/match/${matchId}?t=${Math.max(0, f.start - 10)}` }, clock(f.start)), h("span", { class: "muted small" }, ` ${f.end - f.start + 1} s`)),
+          h("td", { class: cls }, label),
+          h("td", { class: "num" }, `${f.allies} v ${f.enemies}`),
+          h("td", { class: "num" }, `${f.killed} / ${f.lost}`),
+          h("td", { class: f.result === "won" ? "up" : f.result === "lost" ? "down" : "muted" }, f.result),
+          h("td", {}, f.first_death ?? "–"));
+      }))));
+}
+
+function deathsPane(r, _meta, matchId) {
+  if (!r.deaths.length) return h("p", { class: "muted" }, "No deaths. Nice.");
+  return h("div", {},
+    h("p", { class: "lede", style: { marginBottom: "1rem" } }, "Near means within about 1,500 units when you died. Each time opens the replay 10 seconds earlier."),
+    h("table", { class: "table" },
       h("thead", {}, h("tr", {}, h("th", {}, "Time"), h("th", {}, "Killed by"), h("th", {}, "Where"),
         h("th", { class: "num" }, "Teammates near"), h("th", { class: "num" }, "Enemies near"), h("th", { class: "num" }, "Respawn"))),
       h("tbody", {}, r.deaths.map((d) => h("tr", {},
@@ -161,38 +117,45 @@ export async function renderReview(view, matchId, accountId) {
         h("td", {}, `${ZONE_LABEL[d.zone] ?? "–"}${d.enemy_half && !String(d.zone).endsWith("enemy") ? ", enemy half" : ""}`),
         h("td", { class: `num ${d.allies_near === 0 ? "down" : ""}` }, d.allies_near),
         h("td", { class: `num ${d.enemies_near > d.allies_near + 1 ? "down" : ""}` }, d.enemies_near),
-        h("td", { class: "num" }, `${d.respawn_s} s`))))) : h("p", { class: "muted" }, "No deaths."));
+        h("td", { class: "num" }, `${d.respawn_s} s`))))));
+}
 
-  // items
+function itemsPane(r, meta) {
   const it = r.items;
-  const itemLine = (i, text) => h("li", { class: "item-cell" }, itemIcon(meta, i.item_id), h("span", {}, h("strong", {}, i.name), ` ${text}`));
+  const line = (i, text) => h("li", { class: "item-cell" }, itemIcon(meta, i.item_id), h("span", {}, h("strong", {}, i.name), ` ${text}`));
   const dt = r.damage_taken;
-  const items = h("section", { class: "section" },
-    h("h2", {}, "Items"),
-    h("div", { class: "two-col" },
-      h("div", {},
-        h("h3", { class: "sub" }, "Core items for your style you skipped"),
-        it.missing_core.length ? h("ul", { class: "itemlist" }, it.missing_core.map((i) =>
-          itemLine(i, `bought by ${pct(i.rate)} of top players, usually by ${clock(i.median_s)}`))) : h("p", { class: "muted" }, "None."),
-        h("h3", { class: "sub" }, "Core items you got late"),
-        it.late_core.length ? h("ul", { class: "itemlist" }, it.late_core.map((i) =>
-          itemLine(i, `at ${clock(i.your_s)}, top players at ${clock(i.median_s)}`))) : h("p", { class: "muted" }, "None.")),
-      h("div", {},
-        h("h3", { class: "sub" }, "Against this enemy team"),
-        r.counters.length ? h("ul", { class: "itemlist" }, r.counters.map((c) =>
-          itemLine(c, `vs ${c.enemy}: ${pct(c.rate_with)} of top players buy it (${pct(c.rate_without)} otherwise)${c.you_bought ? ", you did" : ", you didn't"}`))) :
-          h("p", { class: "muted" }, "No clear counter-items for this enemy team."),
-        h("h3", { class: "sub" }, "Damage you took"),
-        h("p", {}, dt.bullet_share == null ? "–" :
-          `${pct(dt.spirit_share)} spirit, ${pct(dt.bullet_share)} bullet (top players: ${pct(1 - (dt.ref_bullet_share_median ?? 0))} spirit). ` +
-          `Spirit resist items: ${dt.spirit_resist_items.join(", ") || "none"}. Bullet resist items: ${dt.bullet_resist_items.join(", ") || "none"}.`))));
+  return h("div", { class: "two-col" },
+    h("div", {},
+      h("h3", { class: "sub", style: { marginTop: 0 } }, "Core items for your style you skipped"),
+      it.missing_core.length ? h("ul", { class: "itemlist" }, it.missing_core.map((i) =>
+        line(i, `bought by ${pct(i.rate)} of top players, usually by ${clock(i.median_s)}`))) : h("p", { class: "muted small" }, "None."),
+      h("h3", { class: "sub" }, "Core items you got late"),
+      it.late_core.length ? h("ul", { class: "itemlist" }, it.late_core.map((i) =>
+        line(i, `at ${clock(i.your_s)}, top players at ${clock(i.median_s)}`))) : h("p", { class: "muted small" }, "None.")),
+    h("div", {},
+      h("h3", { class: "sub", style: { marginTop: 0 } }, "Against this enemy team"),
+      r.counters.length ? h("ul", { class: "itemlist" }, r.counters.map((c) =>
+        line(c, `vs ${c.enemy}: ${pct(c.rate_with)} of top players buy it (${pct(c.rate_without)} otherwise)${c.you_bought ? ", you did" : ", you didn't"}`))) :
+        h("p", { class: "muted small" }, "No clear counter-items for this enemy team."),
+      h("h3", { class: "sub" }, "Damage you took"),
+      h("p", { class: "small", style: { color: "var(--bone-2)" } }, dt.bullet_share == null ? "–" :
+        `${pct(dt.spirit_share)} spirit, ${pct(dt.bullet_share)} bullet (top players take about ${pct(1 - (dt.ref_bullet_share_median ?? 0))} spirit). ` +
+        `Spirit resist: ${dt.spirit_resist_items.join(", ") || "none"}. Bullet resist: ${dt.bullet_resist_items.join(", ") || "none"}.`)));
+}
 
-  // all numbers
+function numbersPane(r) {
   const groups = [...new Set(r.comparisons.map((c) => c.group))];
-  const all = h("details", { class: "section" },
-    h("summary", { style: { cursor: "pointer", color: "var(--ink-2)" } }, `All ${r.comparisons.length} measures`),
-    groups.map((g) => [h("h3", { class: "sub" }, g), metricTable(r.comparisons.filter((c) => c.group === g))]));
-
-  view.replaceChildren(head, context, coach, summary, deaths, items, all);
-  return null;
+  return h("div", {}, groups.map((g) => [
+    h("h3", { class: "sub" }, g),
+    h("table", { class: "table" },
+      h("thead", {}, h("tr", {}, h("th", {}, "Measure"), h("th", { class: "num" }, "You"), h("th", { class: "num" }, "Your level"),
+        h("th", { class: "num" }, "Top players"), h("th", { style: { width: "26%" } }, ""), h("th", {}, ""))),
+      h("tbody", {}, r.comparisons.filter((c) => c.group === g).map((c) => h("tr", {},
+        h("td", {}, c.label, c.why ? h("div", { class: "small muted" }, c.why) : null),
+        h("td", { class: "num" }, fmtValue(c.value, c.unit)),
+        h("td", { class: "num muted" }, fmtValue(c.peer_median, c.unit)),
+        h("td", { class: "num" }, fmtValue(c.median, c.unit)),
+        h("td", {}, pbar(c)),
+        h("td", { class: `verdict v-${c.verdict}` }, VERDICT_TEXT[c.verdict] ?? ""))))),
+  ]));
 }

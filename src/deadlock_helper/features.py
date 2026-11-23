@@ -12,6 +12,7 @@ from typing import Any
 import numpy as np
 import polars as pl
 
+from .fights import detect_fights, midboss_presence, player_fight_stats
 from .geometry import BASE_Y, JUNGLE_ENEMY, JUNGLE_OWN, LANE_OTHER
 
 # EGoldSource (CMsgMatchMetaDataContents) -> income group
@@ -89,6 +90,17 @@ def objectives_table(match_id: int, info: dict[str, Any]) -> pl.DataFrame:
     return pl.DataFrame(rows, schema=OBJECTIVE_SCHEMA)
 
 
+def fights_table(match_id: int, fights: list[dict[str, Any]]) -> pl.DataFrame:
+    rows = [
+        {"match_id": match_id, "start_s": f["start"], "end_s": f["end"], "x": f["x"], "y": f["y"],
+         "heroes_team0": f["heroes"][0], "heroes_team1": f["heroes"][1], "team_fight": f["team_fight"],
+         "deaths_team0": f["deaths_by_team"][0], "deaths_team1": f["deaths_by_team"][1], "winner": f["winner"],
+         "slots": f["slots"], "death_slots": [d["slot"] for d in f["deaths"]], "death_times": [d["t"] for d in f["deaths"]]}
+        for f in fights
+    ]
+    return pl.DataFrame(rows, schema=FIGHT_SCHEMA)
+
+
 def damage_table(match_id: int, info: dict[str, Any]) -> pl.DataFrame:
     """Total damage/healing/lethal/CC per dealer -> target, by source kind."""
     dm = info.get("damage_matrix") or {}
@@ -162,6 +174,9 @@ def player_features(
     zm = tables["zone_minutes"]
     objectives = [o for o in tables["objectives"].to_dicts() if o["destroyed_s"] and o["objective"] != "core"]
     dmg = tables["damage"]
+    fights = detect_fights(arrays, slot_team, deaths) if arrays else []
+    tables["fights"] = fights_table(match_id, fights)
+    mid_boss = info.get("mid_boss") or []
 
     rows = []
     for p in players:
@@ -307,6 +322,12 @@ def player_features(
         else:
             r["left_lane_s"] = r["enemy_half_10_20"] = None
 
+        # team fights and mid-boss
+        r.update(player_fight_stats(fights, slot, team, slot_team))
+        mb_present, mb_taken = midboss_presence(arrays, slot, team, mid_boss)
+        r["midboss_taken"] = mb_taken
+        r["midboss_presence"] = mb_present / mb_taken if mb_taken else None
+
         # ability order
         abil = hero_abilities.get(p["hero_id"]) or []
         events = [(i["bought_at_s"], abil.index(i["item_id"])) for i in all_items
@@ -347,6 +368,12 @@ OBJECTIVE_SCHEMA = {
     "player_damage": pl.UInt32,
     "creep_damage": pl.UInt32,
 }
+FIGHT_SCHEMA = {
+    "match_id": pl.UInt64, "start_s": pl.UInt32, "end_s": pl.UInt32, "x": pl.Float32, "y": pl.Float32,
+    "heroes_team0": pl.UInt8, "heroes_team1": pl.UInt8, "team_fight": pl.Boolean,
+    "deaths_team0": pl.UInt8, "deaths_team1": pl.UInt8, "winner": pl.UInt8,
+    "slots": pl.List(pl.UInt8), "death_slots": pl.List(pl.UInt8), "death_times": pl.List(pl.UInt32),
+}
 DAMAGE_SCHEMA = {
     "match_id": pl.UInt64,
     "dealer_slot": pl.UInt8,
@@ -375,6 +402,8 @@ FEATURE_SCHEMA: dict[str, Any] = {
     "bullet_share_dealt": _F, "bullet_share_taken": _F, "bullet_share_lethal": _F,
     **{f"{k}_{ph}": _F for ph in ("0_10", "10_20", "20_plus") for k in ("own_lane", "other_lane", "jungle", "base")},
     "camp_s_0_10": pl.Int32, "left_lane_s": pl.Int32, "enemy_half_10_20": _F,
+    "team_fights": pl.Int32, "teamfight_presence": _F, "teamfight_deaths": pl.Int32, "teamfight_first_deaths": pl.Int32,
+    "teamfights_won": _F, "midboss_taken": pl.Int32, "midboss_presence": _F,
     "ability_unlock_order": pl.String, "ability_upgrade_order": pl.String,
     **{f"ability{n}_points_15": _F for n in range(1, 5)},
 }

@@ -48,6 +48,13 @@ METRICS = [
            "kills on a richer player pay up to +127% bounty"),
     Metric("objective_presence", "Present when your team took a structure", "Objectives", +1, "pct", 1.2,
            "nearby heroes get an extra share of Guardian/Walker bounties"),
+    Metric("teamfight_presence", "Team fights you were in", "Fights", +1, "pct", 1.2,
+           "kill and objective souls go to the heroes who are there"),
+    Metric("teamfight_first_deaths", "Team fights where you died first on your team", "Fights", -1, "count", 1.0,
+           "dying first turns a fair fight into a 5v6"),
+    Metric("teamfights_won", "Team fights won (that you were in)", "Fights", +1, "pct", 0.7),
+    Metric("midboss_presence", "At the mid-boss when your team took it", "Objectives", +1, "pct", 0.9,
+           "1500 souls for the team plus a revive buff"),
     Metric("first_3200_s", "First 3.2k item", "Items", -1, "time", 1.0),
     Metric("first_6400_s", "First 6.4k item", "Items", -1, "time", 0.8),
     Metric("unspent_at_death", "Souls unspent when dying (estimate)", "Items", -1, "souls", 0.6,
@@ -112,10 +119,16 @@ def build_review(
         my_items.setdefault(r["item_id"], r["bought_at_s"])
     style_idx = hs.assign(feats, my_items) if hs is not None else None
     style = next((s for s in hs.styles if s.get("index", 0) == style_idx), hs.styles[0]) if hs and hs.styles else None
-    ref, ref_label = dataset.reference(hero_id, style_idx if hs is not None and hs.kmeans is not None else None)
+    ref, ref_label = dataset.reference(hero_id, style_idx if hs is not None and len(hs.styles) > 1 else None)
     ref = _with_derived(ref) if not ref.is_empty() else ref
 
     comparisons = [compare(feats.get(m.key), ref[m.key] if m.key in ref.columns else pl.Series([]), m) for m in METRICS]
+    peer_ref, peer_label = dataset.peer_reference(hero_id)
+    if not peer_ref.is_empty():
+        peer_ref = _with_derived(peer_ref)
+        for c, m in zip(comparisons, METRICS):
+            pc = compare(feats.get(m.key), peer_ref[m.key] if m.key in peer_ref.columns else pl.Series([]), m)
+            c.update(peer_median=pc.get("median"), peer_percentile=pc.get("percentile"), peer_verdict=pc.get("verdict"))
     improve = sorted((c for c in comparisons if c["verdict"] == "improve"), key=lambda c: -c["severity"])
     strengths = sorted((c for c in comparisons if c["verdict"] == "strength"), key=lambda c: -c["severity"])
 
@@ -126,6 +139,7 @@ def build_review(
                    "team": team, "lane": me["laning_lane"], "kills": me["kills"], "deaths": me["deaths"],
                    "assists": me["assists"], "net_worth": me["net_worth"]},
         "reference": {"label": ref_label, "games": ref.height},
+        "peers": {"label": peer_label, "games": peer_ref.height} if not peer_ref.is_empty() else None,
         "style": _style_summary(style, hs, assets) if style else None,
         "comparisons": comparisons,
         "improve": [c["key"] for c in improve],
@@ -134,7 +148,72 @@ def build_review(
         "items": _item_review(tables, slot, my_items, style, hs, assets, match["duration_s"]),
         "counters": _counters(dataset, assets, players, hero_id, team, my_items),
         "damage_taken": _damage_taken(feats, my_items, assets, ref),
+        "lobby": _lobby(tables, slot, team, me["laning_lane"], assets),
+        "fights": _fights(tables, slot, team, assets),
     }
+
+
+def _fights(tables: dict[str, pl.DataFrame], slot: int, team: int, assets: Assets) -> list[dict[str, Any]]:
+    """Team fights with what you were doing in each."""
+    if "fights" not in tables or tables["fights"].is_empty():
+        return []
+    hero_of = dict(tables["players"].select("player_slot", "hero_id").iter_rows())
+    team_of = dict(tables["players"].select("player_slot", "team").iter_rows())
+    pos = tables["positions"].filter(pl.col("player_slot") == slot)
+    health = dict(zip(pos["t"].to_list(), pos["health"].to_list()))
+    out = []
+    for f in tables["fights"].filter(pl.col("team_fight")).sort("start_s").iter_rows(named=True):
+        deaths = list(zip(f["death_slots"], f["death_times"]))
+        own_first = next((s for s, _ in deaths if team_of.get(s) == team), None)
+        if slot in f["slots"]:
+            status = "died first" if own_first == slot else ("died" if any(s == slot for s, _ in deaths) else "fought")
+        else:
+            status = "dead" if health.get(f["start_s"], 1) == 0 else "elsewhere"
+        mine, theirs = (f["heroes_team0"], f["heroes_team1"]) if team == 0 else (f["heroes_team1"], f["heroes_team0"])
+        lost, killed = (f["deaths_team0"], f["deaths_team1"]) if team == 0 else (f["deaths_team1"], f["deaths_team0"])
+        out.append({
+            "start": f["start_s"], "end": f["end_s"], "you": status, "allies": mine, "enemies": theirs,
+            "lost": lost, "killed": killed,
+            "result": "won" if f["winner"] == team else ("lost" if f["winner"] is not None else "even"),
+            "first_death": assets.hero_name(hero_of[deaths[0][0]]) if deaths and deaths[0][0] in hero_of else None,
+        })
+    return out
+
+
+# (key, label, higher_is_better) ranked among the 12 players of the same match
+LOBBY_METRICS = [
+    ("nw_10", "Souls at 10:00", True),
+    ("last_hit_rate_10", "Last-hit rate by 10:00", True),
+    ("souls_per_min", "Souls per minute", True),
+    ("hero_damage_per_min", "Hero damage per minute", True),
+    ("kill_participation", "Kill participation", True),
+    ("objective_presence", "Present at structures taken", True),
+    ("deaths", "Deaths", False),
+    ("souls_lost_on_death", "Souls lost on death", False),
+]
+
+
+def _lobby(tables: dict[str, pl.DataFrame], slot: int, team: int, lane: str | None, assets: Assets) -> dict[str, Any]:
+    """Your rank among the other players of the same match: a benchmark at your own level."""
+    f = tables["player_features"].join(tables["players"].select("player_slot", "laning_lane", "hero_id"), on=["player_slot", "hero_id"])
+    rows = []
+    for key, label, higher in LOBBY_METRICS:
+        vals = f.select("player_slot", "team", key).drop_nulls()
+        mine = vals.filter(pl.col("player_slot") == slot)
+        if mine.is_empty():
+            continue
+        v = mine[key][0]
+        better = (vals[key] > v) if higher else (vals[key] < v)
+        team_vals = vals.filter(pl.col("team") == team)
+        team_better = (team_vals[key] > v) if higher else (team_vals[key] < v)
+        rows.append({"key": key, "label": label, "value": v, "rank": int(better.sum()) + 1, "of": vals.height,
+                     "team_rank": int(team_better.sum()) + 1, "team_of": team_vals.height,
+                     "lobby_median": float(vals[key].median())})
+    opponents = [
+        {"hero": assets.hero_name(r["hero_id"]), "nw_10": r["nw_10"], "deaths": r["deaths"], "last_hit_rate_10": r["last_hit_rate_10"]}
+        for r in f.filter((pl.col("team") != team) & (pl.col("laning_lane") == lane)).iter_rows(named=True)
+    ]
+    return {"metrics": rows, "lane_opponents": opponents}
 
 
 def _style_summary(style: dict[str, Any], hs: Any, assets: Assets) -> dict[str, Any]:

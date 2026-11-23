@@ -86,3 +86,34 @@ def test_playstyles_cluster_synthetic_gun_vs_spirit():
     assert gun["games"] == 80
     # a new gun game is assigned to the gun style
     assert hs.styles[[s["index"] for s in hs.styles].index(hs.assign(rows[0], {1: 300, 3: 500}))]["name"].startswith("Gun")
+
+
+def test_detect_fights_synthetic_three_v_three():
+    from deadlock_helper.fights import detect_fights, player_fight_stats
+
+    n = 60
+    arrays, slot_team = {}, {}
+    for slot in range(1, 7):  # slots 1-3 team 0, 4-6 team 1, all brawling at the centre from 20 s to 30 s
+        slot_team[slot] = 0 if slot <= 3 else 1
+        x = np.full(n, 5000.0 + slot * 100)
+        x[20:31] = slot * 150.0
+        combat = np.zeros(n, dtype=np.uint8)
+        combat[20:31] = 1
+        arrays[slot] = {"x": x, "y": np.zeros(n), "health": np.full(n, 100, dtype=np.uint8), "combat": combat}
+    deaths = [{"player_slot": 2, "time_s": 28, "x": 300.0, "y": 0.0}]
+    fights = detect_fights(arrays, slot_team, deaths)
+    assert len(fights) == 1
+    f = fights[0]
+    assert (f["start"], f["end"]) == (20, 30) and f["team_fight"] and f["heroes"] == [3, 3]
+    assert f["deaths_by_team"] == [1, 0] and f["winner"] == 1
+    stats = player_fight_stats(fights, 2, 0, slot_team)
+    assert stats["team_fights"] == 1 and stats["teamfight_presence"] == 1.0 and stats["teamfight_first_deaths"] == 1
+
+
+def test_fixture_fights_and_midboss(tables):
+    f = tables["fights"]
+    assert f.height > 0 and f["team_fight"].sum() > 0
+    pf = tables["player_features"]
+    assert (pf["team_fights"] == int(f["team_fight"].sum())).all()
+    assert pf["teamfight_presence"].drop_nulls().is_between(0, 1).all()
+    assert (pf["teamfight_first_deaths"] <= pf["teamfight_deaths"]).all()

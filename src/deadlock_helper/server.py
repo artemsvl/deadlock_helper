@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 from functools import lru_cache
@@ -14,10 +15,10 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 
-from . import coach
+from . import coach, patterns
 from .analysis import DISPLAY_ZONES, Dataset
 from .api import APIError, get_json_sync
-from .assets import Assets
+from .assets import Assets, ensure_ui_assets
 from .config import Paths, my_account_id
 from .discover import leaderboard_lookup
 from .extract import extract_match
@@ -26,6 +27,7 @@ from .report import ZONE_TO_DISPLAY, load_or_fetch
 from .review import build_review
 
 WEB_DIR = Path(__file__).parent / "web"
+REVIEW_FORMAT = 5  # bump when review/playstyle logic changes so cached reviews are rebuilt
 
 
 def _json(obj: Any) -> Response:
@@ -41,6 +43,10 @@ def build_meta(paths: Paths, geom: MapGeometry) -> dict[str, Any]:
             "icon": h["images"].get("icon_image_small_webp") or h["images"].get("icon_image_small"),
             "card": h["images"].get("icon_hero_card_webp") or h["images"].get("icon_hero_card"),
             "minimap": h["images"].get("minimap_image_webp") or h["images"].get("minimap_image"),
+            "bg": h["images"].get("background_image_webp") or h["images"].get("background_image"),
+            "name_svg": h["images"].get("name_image"),
+            "vertical": h["images"].get("top_bar_vertical_image_webp") or h["images"].get("top_bar_vertical_image"),
+            "color": (h.get("colors") or {}).get("style_hex"),
         }
         for h in raw_heroes
         if h.get("player_selectable") and not h.get("disabled")
@@ -107,12 +113,21 @@ def replay_payload(tables: dict[str, pl.DataFrame]) -> dict[str, Any]:
         "items": items,
         "souls": souls,
         "deaths": deaths,
+        "fights": [
+            [r["start_s"], r["end_s"], r["winner"]]
+            for r in tables["fights"].filter(pl.col("team_fight")).iter_rows(named=True)
+        ] if "fights" in tables else [],
     }
 
 
 def create_app(paths: Paths) -> FastAPI:
     app = FastAPI(title="deadlock-helper", docs_url="/api/docs", openapi_url="/api/openapi.json")
     assets = Assets.load(paths)  # also caches heroes/items/map JSON and the minimap under paths.assets
+    ensure_ui_assets(paths)
+    ability_icons = {
+        i["id"]: {"name": i.get("name"), "icon": i.get("image_webp") or i.get("image")}
+        for i in json.loads((paths.assets / "items.json").read_text()) if i.get("type") == "ability"
+    }
     geom = MapGeometry.from_asset(assets.map)
     meta = build_meta(paths, geom)
     dataset = Dataset(paths, assets=assets)
@@ -176,7 +191,23 @@ def create_app(paths: Paths) -> FastAPI:
             "silhouette": hs.silhouette,
             "ability_names": [assets.items[a].name if a in assets.items else None for a in abilities],
             "styles": hs.styles,
+            "families": hs.families,
         })
+
+    @app.get("/api/heroes/{hero_id}/builds")
+    def get_hero_builds(hero_id: int) -> Response:
+        dataset.refresh()
+        return _json(dataset.hero_builds(hero_id))
+
+    @app.get("/api/builds/{build_id}")
+    def get_build(build_id: int) -> Response:
+        dataset.refresh()
+        detail = dataset.build_detail(build_id)
+        if detail is None:
+            raise HTTPException(404, f"build {build_id} is not in the cached build library (run `deadlock-helper builds`)")
+        detail["abilities"] = [{"id": a, **ability_icons.get(a, {"name": None, "icon": None})}
+                               for a in assets.abilities.get(detail["hero_id"], []) if a]
+        return _json(detail)
 
     # ---------------------------------------------------------------- your matches + reviews
     @app.get("/api/me")
@@ -227,16 +258,60 @@ def create_app(paths: Paths) -> FastAPI:
             m["downloaded"] = paths.raw_file(m["match_id"]).exists()
         return _json({"matches": out, "note": note})
 
+    def data_version() -> str:
+        key = f"review-v{REVIEW_FORMAT}|" + "|".join(dataset._version or ())  # includes peers.json mtime
+        return hashlib.sha256(key.encode()).hexdigest()[:12]
+
     def review_for(match_id: int, account_id: int) -> dict[str, Any]:
+        """Structured review, cached in memory and on disk until the benchmark data changes."""
         dataset.refresh()
-        key = (match_id, account_id, dataset._version)
+        version = data_version()
+        key = (match_id, account_id, version)
         if key not in review_cache:
-            doc = load_or_fetch(paths, match_id)
-            tables = extract_match(doc, geom, assets, leaderboard())
-            review_cache[key] = build_review(dataset, assets, geom, tables, account_id)
+            review = patterns.load_cached_review(paths, match_id, account_id, version)
+            if review is None:
+                doc = load_or_fetch(paths, match_id)
+                tables = extract_match(doc, geom, assets, leaderboard())
+                review = json.loads(json.dumps(build_review(dataset, assets, geom, tables, account_id), default=str))
+                patterns.save_review(paths, match_id, account_id, version, review)
+            review_cache[key] = review
         return review_cache[key]
 
     review_cache: dict[tuple, dict[str, Any]] = {}
+
+    def patterns_for(account_id: int, hero_id: int | None, limit: int) -> dict[str, Any]:
+        remote, _ = remote_history(account_id)
+        games = [m for m in sorted(remote, key=lambda m: -(m.get("start_time") or 0)) if m.get("game_mode") == 1]
+        if hero_id is not None:
+            games = [m for m in games if m.get("hero_id") == hero_id]
+        reviews, skipped = [], 0
+        for m in games[:limit]:
+            try:
+                reviews.append(review_for(m["match_id"], account_id))
+            except (APIError, LookupError, KeyError, ValueError):
+                skipped += 1
+        summary = patterns.summarize(reviews)
+        summary["skipped"] = skipped
+        summary["hero_id"] = hero_id
+        return summary
+
+    @app.get("/api/players/{account_id}/patterns")
+    def get_patterns(account_id: int, hero_id: int | None = None, limit: int = Query(15, le=40)) -> Response:
+        summary = patterns_for(account_id, hero_id, limit)
+        hero = assets.hero_name(hero_id) if hero_id else None
+        return _json({**summary, "coach_available": coach.available(),
+                      "coach_text": coach.cached_patterns(paths, account_id, summary, hero) if summary["games"] else None})
+
+    @app.post("/api/players/{account_id}/patterns/coach")
+    def post_patterns_coach(account_id: int, hero_id: int | None = None, limit: int = Query(15, le=40), refresh: bool = False) -> Response:
+        summary = patterns_for(account_id, hero_id, limit)
+        if not summary["enough"]:
+            raise HTTPException(400, "Need at least 3 reviewed games for a plan.")
+        try:
+            hero = assets.hero_name(hero_id) if hero_id else None
+            return _json({"text": coach.write_patterns(paths, account_id, summary, hero, refresh=refresh)})
+        except coach.CoachError as e:
+            raise HTTPException(503, str(e)) from e
 
     @app.get("/api/review/{match_id}/{account_id}")
     def get_review(match_id: int, account_id: int) -> Response:

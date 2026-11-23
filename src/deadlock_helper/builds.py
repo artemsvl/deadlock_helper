@@ -37,7 +37,8 @@ class Build:
     favorites: int
     weekly_favorites: int
     categories: list[BuildCategory]
-    ability_order: list[int]  # ability item ids, in the order points are spent
+    ability_order: list[int]  # ability item ids, one per step (unlock or upgrade), in order
+    ability_tiers: list[int] = field(default_factory=list)  # per step: 0 unlock, 1-3 upgrade tier
 
     @classmethod
     def from_api(cls, row: dict[str, Any]) -> Build:
@@ -54,11 +55,20 @@ class Build:
                     notes={m["ability_id"]: m["annotation"].strip() for m in mods if m.get("ability_id") and m.get("annotation")},
                 )
             )
-        order = [
-            c["ability_id"]
-            for c in (details.get("ability_order") or {}).get("currency_changes") or []
-            if c.get("ability_id") and (c.get("delta") or 0) < 0
-        ]
+        # currency_type 2 = the ability's unlock; currency_type 1 = ability points, where the cost
+        # gives the tier (1 -> I, 2 -> II, 5 -> III). Some builds repeat their order: keep the first
+        # time each (ability, tier) appears.
+        order, tiers, seen = [], [], set()
+        for c in (details.get("ability_order") or {}).get("currency_changes") or []:
+            aid, delta = c.get("ability_id"), c.get("delta") or 0
+            if not aid or delta >= 0:
+                continue
+            tier = 0 if c.get("currency_type") == 2 else {-1: 1, -2: 2, -5: 3}.get(delta)
+            if tier is None or (aid, tier) in seen:
+                continue
+            seen.add((aid, tier))
+            order.append(aid)
+            tiers.append(tier)
         return cls(
             build_id=b["hero_build_id"],
             hero_id=b["hero_id"],
@@ -70,6 +80,7 @@ class Build:
             weekly_favorites=row.get("num_weekly_favorites") or 0,
             categories=cats,
             ability_order=order,
+            ability_tiers=tiers,
         )
 
     def to_dict(self) -> dict[str, Any]:

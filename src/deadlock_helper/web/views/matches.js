@@ -1,6 +1,6 @@
 import { api, clock, dateTime, getMeta, h, heroIcon, TEAM_NAMES } from "../ui.js";
 
-const MIN_LB_OPTIONS = [["0", "Any"], ["4", "4 or more"], ["6", "6 or more"], ["8", "8 or more"]];
+const MIN_LB_OPTIONS = [["0", "Any"], ["4", "4+"], ["6", "6+"], ["8", "8+"]];
 
 export async function renderMatches(view, params) {
   const meta = await getMeta();
@@ -13,26 +13,19 @@ export async function renderMatches(view, params) {
   const setFilter = (key, value) => {
     const next = new URLSearchParams(params);
     if (value && value !== "0") next.set(key, value); else next.delete(key);
-    location.hash = `#/?${next}`;
+    location.hash = `#/pro?${next}`;
   };
 
   const heroOptions = Object.entries(meta.heroes).sort((a, b) => a[1].name.localeCompare(b[1].name));
-  const filters = h("div", { class: "filters" },
-    h("label", { class: "field" }, "Hero",
-      h("select", { onchange: (e) => setFilter("hero", e.target.value) },
+  const head = h("div", { class: "home-head" },
+    h("div", {}, h("h1", {}, "Pro matches"), h("p", { class: "lede" }, "Recent games with several regional-leaderboard players. Open one to replay it.")),
+    h("div", { class: "controls" },
+      h("div", { class: "chips", role: "group", "aria-label": "Leaderboard players in the match" },
+        MIN_LB_OPTIONS.map(([v, t]) => h("button", { class: "chip", type: "button", "aria-pressed": String(v === minLb), onclick: () => setFilter("min_lb", v) },
+          v === "0" ? "Any" : `${t} leaderboard players`))),
+      h("select", { "aria-label": "Hero", onchange: (e) => setFilter("hero", e.target.value) },
         h("option", { value: "" }, "Any hero"),
-        heroOptions.map(([id, hr]) => h("option", { value: id, selected: id === hero }, hr.name)))),
-    h("label", { class: "field" }, "Leaderboard players in the match",
-      h("select", { onchange: (e) => setFilter("min_lb", e.target.value) },
-        MIN_LB_OPTIONS.map(([v, t]) => h("option", { value: v, selected: v === minLb }, t)))),
-  );
-
-  const head = h("div", { class: "page-head" },
-    h("h1", {}, "Matches"),
-    filters,
-    h("p", { class: "lede" },
-      "Recent games where several regional-leaderboard players played together. Open one to replay where everyone was and what they had bought."),
-  );
+        heroOptions.map(([id, hr]) => h("option", { value: id, selected: id === hero }, hr.name)))));
 
   if (!matches.length) {
     const msg = meta.dataset.matches

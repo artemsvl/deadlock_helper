@@ -5,7 +5,12 @@ export function h(tag, attrs = {}, ...children) {
   for (const [k, v] of Object.entries(attrs ?? {})) {
     if (v == null || v === false) continue;
     if (k === "class") el.className = v;
-    else if (k === "style" && typeof v === "object") Object.assign(el.style, v);
+    else if (k === "style" && typeof v === "object") {
+      for (const [prop, val] of Object.entries(v)) {
+        if (prop.startsWith("--")) el.style.setProperty(prop, val);
+        else el.style[prop] = val;
+      }
+    }
     else if (k.startsWith("on") && typeof v === "function") el.addEventListener(k.slice(2), v);
     else el.setAttribute(k, v === true ? "" : v);
   }
@@ -142,3 +147,148 @@ document.addEventListener("focusin", (e) => {
   if (t) { const r = t.getBoundingClientRect(); showTip(t, r.left, r.bottom); }
 });
 document.addEventListener("focusout", hideTip);
+
+// ------------------------------------------------------------------ redesign helpers
+const TILTS = [-2, 1.4, -0.8, 2, -1.6, 0.9, -2.3, 1.1];
+export const tilt = (i) => `${TILTS[i % TILTS.length]}deg`;
+
+export function paperCard(src, { tiltDeg = null, alt = "" } = {}) {
+  return h("span", { class: "paper-card", style: tiltDeg != null ? { "--tilt": tiltDeg } : null },
+    h("img", { src: src ?? "", alt, loading: "lazy" }));
+}
+
+export function stamp(text, { won = false } = {}) {
+  return h("span", { class: `stamp${won ? " won" : ""}` }, text);
+}
+
+// tabs = [[key, label]], current key, href(key) -> url
+export function tabs(items, current, href) {
+  return h("nav", { class: "tabs", "aria-label": "Sections" },
+    items.map(([key, label]) => h("a", { href: href(key), "aria-current": key === current ? "page" : null }, label)));
+}
+
+export function fmtValue(value, unit) {
+  if (value == null) return "–";
+  if (unit === "souls") return value < 0 ? `−${souls(-value)}` : souls(value);
+  if (unit === "pct") return pct(value);
+  if (unit === "time") return clock(value);
+  if (unit === "count") return Number.isInteger(value) ? String(value) : value.toFixed(1);
+  return Math.round(value).toLocaleString();
+}
+
+export function pbar(c) {
+  if (c.percentile == null) return h("span", { class: "muted small" }, "not enough data");
+  const left = Math.round(c.percentile * 100);
+  return h("div", {
+    class: `pbar v-${c.verdict}`, role: "img",
+    "aria-label": `Above ${left}% of top players' games`,
+    "data-tip": `Above ${left}% of top players' games\nMiddle half: ${fmtValue(c.p25, c.unit)} to ${fmtValue(c.p75, c.unit)}`,
+  },
+    h("span", { class: "band", style: { left: "25%", width: "50%" } }),
+    h("span", { class: "mid", style: { left: "50%" } }),
+    h("span", { class: "mark", style: { left: `${left}%` } }));
+}
+
+export function ordinal(n) {
+  const s = ["th", "st", "nd", "rd"], v = n % 100;
+  return n + (s[(v - 20) % 10] || s[v] || s[0]);
+}
+
+// Minimal Markdown for written reviews: headings, bullets, numbered lists, **bold**, and
+// mm:ss times turned into replay links when a match id is given.
+export function renderMarkdown(md, matchId = null) {
+  const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+  const inline = (s) => {
+    let out = esc(s).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
+    if (matchId) {
+      out = out.replace(/\b(\d{1,2}):([0-5]\d)\b/g, (m, mm, ss) =>
+        `<a href="#/match/${matchId}?t=${Math.max(0, Number(mm) * 60 + Number(ss) - 10)}">${m}</a>`);
+    }
+    return out;
+  };
+  const out = [];
+  const stack = []; // open lists: [{tag, indent}]
+  const closeTo = (indent) => { while (stack.length && stack[stack.length - 1].indent >= indent) out.push(`</li></${stack.pop().tag}>`); };
+  const closeAll = () => closeTo(-1);
+  for (const raw of md.split("\n")) {
+    const line = raw.trimEnd();
+    let m;
+    if ((m = line.match(/^(\s*)([-*]|\d+\.)\s+(.*)/))) {
+      const indent = m[1].length, tag = /\d/.test(m[2]) ? "ol" : "ul";
+      const top = stack[stack.length - 1];
+      if (top && indent > top.indent) { out.push(`<${tag}>`); stack.push({ tag, indent }); }
+      else {
+        closeTo(indent + 1);
+        const cur = stack[stack.length - 1];
+        if (cur && cur.indent === indent && cur.tag === tag) out.push("</li>");
+        else { if (cur && cur.indent === indent) out.push(`</li></${stack.pop().tag}>`); out.push(`<${tag}>`); stack.push({ tag, indent }); }
+      }
+      out.push(`<li>${inline(m[3])}`);
+    }
+    else if ((m = line.match(/^#{1,4}\s+(.*)/))) { closeAll(); out.push(`<h3>${inline(m[1])}</h3>`); }
+    else if (!line.trim()) { closeAll(); }
+    else { closeAll(); out.push(`<p>${inline(line)}</p>`); }
+  }
+  closeAll();
+  const div = h("div", { class: "prose" });
+  div.innerHTML = out.join("");
+  return div;
+}
+
+// A "write with Claude" block: shows cached text or a button that POSTs to `url`.
+export function claudeBlock({ text, available, url, matchId = null, intro, buttonLabel, waitText, footer }) {
+  const body = h("div", {});
+  const note = h("div", { class: "note" }, body);
+  const button = (label, refresh) => {
+    const b = h("button", { class: `btn${refresh ? "" : " primary"}`, type: "button" }, label);
+    b.addEventListener("click", () => write(b, refresh));
+    return b;
+  };
+  const show = (t) => body.replaceChildren(renderMarkdown(t, matchId),
+    h("p", { class: "muted small", style: { marginTop: "0.8rem" } }, footer, " ", available ? button("Write it again", true) : null));
+  async function write(b, refresh) {
+    b.disabled = true;
+    body.replaceChildren(h("p", { class: "muted" }, waitText));
+    try {
+      const res = await fetch(`${url}${refresh ? (url.includes("?") ? "&" : "?") + "refresh=true" : ""}`, { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail ?? res.statusText);
+      show(data.text);
+    } catch (err) {
+      body.replaceChildren(h("p", {}, `Couldn't write it: ${err.message}`), button(buttonLabel, false));
+    }
+  }
+  if (text) show(text);
+  else if (available) body.replaceChildren(h("p", { style: { marginBottom: "0.8rem" } }, intro), button(buttonLabel, false));
+  else body.replaceChildren(h("p", {}, "Add ANTHROPIC_API_KEY to .env and restart the server to get this written by Claude."));
+  return note;
+}
+
+// ------------------------------------------------------------------ hero theming
+export function heroVars(meta, heroId) {
+  const hero = meta.heroes[heroId] ?? {};
+  const vars = {};
+  if (hero.color) vars["--hero"] = hero.color;
+  if (hero.bg) vars["--hero-bg"] = `url("${hero.bg}")`;
+  return vars;
+}
+
+export function nameArt(meta, heroId, cls = "name-art") {
+  const hero = meta.heroes[heroId];
+  return hero?.name_svg
+    ? h("img", { class: cls, src: hero.name_svg, alt: hero.name })
+    : h("span", { class: cls, style: { fontFamily: "var(--font-display)", fontWeight: 900, fontSize: "3rem" } }, hero?.name ?? "");
+}
+
+// Full-width banner: hero poster art, name lettering (or a title), torn portrait, extra rows.
+export function heroBanner(meta, heroId, { back = null, title = null, after = [], portrait = true } = {}) {
+  const hero = meta.heroes[heroId] ?? {};
+  return h("header", { class: "banner", style: heroVars(meta, heroId) },
+    h("div", { class: "banner-grid" },
+      portrait ? paperCard(hero.card, { alt: "" }) : h("span"),
+      h("div", {},
+        back,
+        title ?? h("h1", { class: "sr-only" }, hero.name ?? ""),
+        title ? null : nameArt(meta, heroId),
+        after)));
+}

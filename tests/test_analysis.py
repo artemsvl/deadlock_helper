@@ -93,3 +93,27 @@ def test_review_unknown_account(dataset, tables, geom):
 
     with pytest.raises(LookupError):
         build_review(dataset, Assets(heroes={}, items={}, map={}), geom, tables, account_id=42)
+
+
+def test_peer_benchmark(tables, tmp_path_factory):
+    import json
+
+    from deadlock_helper.assets import Assets
+    from deadlock_helper.review import build_review
+
+    paths = Paths(tmp_path_factory.mktemp("peers"))
+    for name in TABLES:
+        d = paths.table_dir(name)
+        d.mkdir(parents=True)
+        df = tables[name]
+        if name == "items":
+            df = df.with_columns(item_type=pl.lit("upgrade"))
+        df.write_parquet(d / "part-1.parquet")
+    (paths.root / "peers.json").write_text(json.dumps({"account_id": 1001, "matches": [136836838]}))
+    ds = Dataset(paths, reference_min_lb=0)
+    assert ds.peer_features.height == 11  # the other 11 players; your own row is excluded
+    ref, label = ds.peer_reference(tables["players"]["hero_id"][0])
+    assert ref.height == 11 and "all heroes" in label  # too few games on one hero: falls back to all
+    r = build_review(ds, Assets(heroes={}, items={}, map={}), None, tables, account_id=1001)
+    nw = next(c for c in r["comparisons"] if c["key"] == "nw_10")
+    assert nw["peer_median"] is not None and r["peers"]["games"] == 11

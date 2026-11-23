@@ -9,7 +9,7 @@ second, along with item buy/sell times and soul sources.
 ```sh
 uv sync
 cp .env.example .env     # then fill in what you want (all optional)
-uv run pytest            # 35 tests, offline (fixture = a real match, trimmed)
+uv run pytest            # 40 tests, offline (fixture = a real match, trimmed)
 ```
 
 Settings in `.env` (gitignored):
@@ -31,31 +31,52 @@ uv run deadlock-helper builds                      # in-game published builds th
 uv run deadlock-helper status
 ```
 
+A benchmark at your own level, next to the leaderboard one:
+
+```sh
+uv run deadlock-helper peers                       # recent games of the players you get matched with
+```
+
+Or all of it in one go, limited to the latest major patch. It also sets the benchmark window,
+so older-patch games stop counting as benchmarks:
+
+```sh
+uv run deadlock-helper refresh                     # e.g. daily from cron:
+# 0 6 * * *  cd /path/to/deadlock_helper && uv run deadlock-helper refresh >> data/refresh.log 2>&1
+```
+
 ### Web UI
 
 ```sh
 uv run deadlock-helper serve        # http://127.0.0.1:8765, opens a browser tab (--no-browser to skip)
 ```
 
-- **Matches:** recent high-level games. Filter by hero or by how many leaderboard players took part.
-- **Match replay:**
-  - every player's position each second on the minimap, with trails;
-  - live K/D, souls, zone and inventory at the current moment;
-  - a zone timeline per player (click or drag it to jump).
-  - Space plays or pauses, arrow keys step through time. `#/match/<id>?t=900` opens at 15:00.
-- **My matches → Review**: one of your games compared with leaderboard players on the same
-  hero and closest playstyle.
-  - **Gaps and strengths:** souls at 10/20 min, last-hit rate, lane result, deaths
-    (phase, isolated, outnumbered, while rich, time dead), souls lost on death, objective
-    presence, item timings, damage, accuracy.
+- **My games** (home): your recent games and what keeps coming back across them.
+  - **Recurring gaps:** measures below leaderboard players in most of your games, one per family.
+    Each shows your usual value, players at your level (after `peers`), top players, and
+    your usual rank inside your own lobbies.
+  - **Habits:** how you die (alone, outnumbered, enemy half) and items you keep skipping.
+  - **Training plan:** three habits to practise, written by Claude from those patterns (optional).
+  - Filter by hero. `#/player/<account>` opens anyone else's games.
+- **Review** (open from a game), in tabs:
+  - **Summary:** written review, biggest gaps vs top players, your rank in that lobby.
+  - **Fights:** every team fight, with what you were doing (fought / died first / dead / not there) and the result.
   - **Deaths:** each with replay links.
-  - **Items:** core items you skipped or bought late, counter-items against that enemy team,
-    and resists vs the damage type you took.
-  - **Written review (Claude):** optional. It turns all of this into three concrete changes.
-- **Heroes**, per hero:
-  - **Playstyles:** games grouped by items, ability focus, damage type, movement and income
-    mix. Each style shows its core build by phase, ability order, game plan in numbers, the
+  - **Items:** core items skipped or late, counter-items, resists vs damage taken.
+  - **All numbers.**
+- **Replay:** every player's position each second, with trails. Click a player to follow them
+  and see their inventory by category. `?t=900` opens at 15:00, `?slot=` preselects a player.
+- **Pro matches:** recent high-level games, filtered by hero or by number of leaderboard players.
+- **Heroes**, in tabs per hero:
+  - **Playstyles:** 3–6 per hero, in two levels:
+    - **families**, the main split (gun / spirit / tanky);
+    - **variants** inside a family (jungles early, roams, which ability is maxed, signature item).
+
+    Each style shows its core build by phase, ability order, game plan in numbers, the
     in-game builds its players picked, and example replays.
+  - **Builds:** the published in-game builds players actually used, with games and win rate.
+    Each build page has the author's plan section by section, author notes, how many of
+    its players bought each item, what they add, and replays.
   - a movement curve: share of each minute in own lane, other lanes, jungle, base or dead;
   - when each item is bought (median and middle half);
   - what changes when the enemy has a given hero or item.
@@ -106,7 +127,8 @@ or directly with polars or DuckDB (`SELECT * FROM 'data/tables/items/*.parquet'`
 | `zone_minutes` | player × minute | seconds in each zone and in each combat type, which makes good model features |
 | `objectives` | structure | Guardian / Walker / Base Guardian / Shrine / Patron: owner, lane, destroyed time |
 | `damage` | dealer → target × stat × source | damage, lethal, healing, crowd control; source kind bullet / ability / melee / item |
-| `player_features` | player in match | ~60 metrics used for benchmarks, playstyles and reviews (`features.py`) |
+| `fights` | fight | skirmish or team fight: time, place, heroes per side, deaths, winner (`fights.py`) |
+| `player_features` | player in match | ~70 metrics used for benchmarks, playstyles and reviews (`features.py`) |
 
 Zones (`geometry.ZONES`): `dead, base_own, base_enemy, lane_own, lane_other, jungle_own, jungle_enemy`.
 
@@ -131,12 +153,23 @@ Zones (`geometry.ZONES`): `dead, base_own, base_enemy, lane_own, lane_other, jun
   - Rows are sorted by a two-proportion z-score, so a big change on a tiny sample doesn't top the list.
   - "Win rate when bought" is confounded: rich teams buy more.
 - **Protected players:** players who opted out of tracking (HTTP 403) are skipped and cached as empty.
+- **Your level:** matchmaking pairs similar players, so the other 11 players in your games
+  are around your level, and so are their other recent games.
+  - `peers` collects up to 400 of those games. They become the "your level" benchmark:
+    per hero when there are 30+ games, otherwise across all heroes.
+  - Your own rows are excluded.
 - **Benchmarks use only matches with 4+ leaderboard players.** Your own downloaded matches
   never become the benchmark.
   - Reviews compare against leaderboard players on the same hero, narrowed to your closest
     playstyle when it has 40+ games. Expect most numbers to be below them.
 - **Lane swaps:** "own lane" is the lane a player actually laned in (60%+ of in-lane time,
   1:30–7:00), not the assigned one. About 2% of players swap.
+- **Team fights:** heroes from both teams in hero-vs-hero combat within 2,200 units,
+  linked across seconds. A team fight has 6+ heroes with at least 2 per side.
+  - The mid-boss sits at the map centre, learned from where players stand when it dies:
+    64% of all living players are within 2,500 units then.
+- **Variants:** a playstyle family is only split into variants if the split beats the same
+  clustering on column-shuffled data, so random noise doesn't produce fake variants.
 - **Playstyle win rates are descriptive.** A style's players may simply be better, so the
   win rate says nothing about whether the style itself wins.
 

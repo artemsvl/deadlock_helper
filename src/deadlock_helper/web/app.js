@@ -1,10 +1,15 @@
-// Hash router: #/ (matches), #/match/<id>, #/heroes, #/heroes/<id>
-import { day, getMeta, h, hideTip } from "./ui.js";
+// Hash router.
+//   #/                     my games (home)        #/player/<account>   someone else's games
+//   #/review/<match>/<acc> match review (?tab=)   #/match/<id>         replay (?t=, ?slot=)
+//   #/heroes               hero grid              #/heroes/<id>        hero (?tab=, ?top=1)
+//   #/builds/<id>          a published build      #/pro                high-level matches
+import { h, hideTip } from "./ui.js";
 import { renderMatches } from "./views/matches.js";
 import { renderReplay } from "./views/replay.js";
 import { renderHero, renderHeroes } from "./views/heroes.js";
 import { renderMe } from "./views/me.js";
 import { renderReview } from "./views/review.js";
+import { renderBuild } from "./views/builds.js";
 
 let cleanup = null;
 
@@ -15,26 +20,29 @@ function parseHash() {
   return { section, id, sub, params: new URLSearchParams(query) };
 }
 
+const NAV = { "": "home", player: "home", review: "home", heroes: "heroes", builds: "heroes", pro: "pro", match: "pro" };
+
 async function route() {
   cleanup?.();
   cleanup = null;
   hideTip();
   const view = document.getElementById("view");
+  view.style.removeProperty("--hero");
   const { section, id, sub, params } = parseHash();
-  const navKey = section === "heroes" ? "heroes" : ["me", "player", "review"].includes(section) ? "me" : "matches";
   for (const a of document.querySelectorAll("[data-nav]")) {
-    if (a.dataset.nav === navKey) a.setAttribute("aria-current", "page");
+    if (a.dataset.nav === NAV[section]) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
   }
   view.replaceChildren(h("p", { class: "loading" }, "Loading…"));
   try {
     if (section === "match" && id) cleanup = await renderReplay(view, Number(id), params);
-    else if (section === "review" && id && sub) cleanup = await renderReview(view, Number(id), Number(sub));
-    else if (section === "me") cleanup = await renderMe(view, null);
-    else if (section === "player" && id) cleanup = await renderMe(view, Number(id));
+    else if (section === "review" && id && sub) cleanup = await renderReview(view, Number(id), Number(sub), params);
+    else if (section === "player" && id) cleanup = await renderMe(view, Number(id), params);
     else if (section === "heroes" && id) cleanup = await renderHero(view, Number(id), params);
+    else if (section === "builds" && id) cleanup = await renderBuild(view, Number(id), params);
     else if (section === "heroes") cleanup = await renderHeroes(view, params);
-    else cleanup = await renderMatches(view, params);
+    else if (section === "pro") cleanup = await renderMatches(view, params);
+    else cleanup = await renderMe(view, null, params);
   } catch (err) {
     console.error(err);
     view.replaceChildren(h("p", { class: "error" }, `Couldn't load this page: ${err.message}`));
@@ -42,14 +50,5 @@ async function route() {
   view.focus({ preventScroll: true });
 }
 
-async function showDataset() {
-  const { dataset } = await getMeta();
-  const el = document.getElementById("dataset");
-  el.textContent = dataset.matches
-    ? `${dataset.matches.toLocaleString()} high-level matches, ${day(dataset.first)} to ${day(dataset.last)}`
-    : "No matches built yet";
-}
-
 window.addEventListener("hashchange", route);
 route();
-showDataset().catch(() => {});

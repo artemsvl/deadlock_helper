@@ -80,6 +80,22 @@ def cmd_builds(args: argparse.Namespace, paths: Paths) -> None:
     print(f"{len(load_builds(paths))} builds cached in {paths.root / 'cache' / 'builds'}")
 
 
+def cmd_peers(args: argparse.Namespace, paths: Paths) -> None:
+    from .config import my_account_id
+    from .peers import discover_peers
+
+    account = args.account or my_account_id()
+    if account is None:
+        raise SystemExit("Pass --account or set DEADLOCK_ACCOUNT_ID in .env")
+    asyncio.run(discover_peers(paths, account, days=args.days, max_matches=args.max_matches))
+
+
+def cmd_refresh(args: argparse.Namespace, paths: Paths) -> None:
+    from .refresh import refresh
+
+    asyncio.run(refresh(paths, max_days=args.max_days, limit=args.limit, min_seed_players=args.min_seed_players))
+
+
 def cmd_serve(args: argparse.Namespace, paths: Paths) -> None:
     from .server import serve
 
@@ -136,6 +152,18 @@ def main(argv: list[str] | None = None) -> None:
     p = sub.add_parser("builds", help="fetch the in-game published builds that players in built matches used")
     p.add_argument("--min-uses", type=int, default=2, help="only builds used by at least this many players (default 2)")
     p.set_defaults(func=cmd_builds)
+
+    p = sub.add_parser("peers", help="benchmark at your level: recent games of the players you get matched with")
+    p.add_argument("--account", type=int, help="account id (default DEADLOCK_ACCOUNT_ID)")
+    p.add_argument("--days", type=float, default=21)
+    p.add_argument("--max-matches", type=int, default=400)
+    p.set_defaults(func=cmd_peers)
+
+    p = sub.add_parser("refresh", help="newest patch -> discover, download, build, builds; sets the benchmark window")
+    p.add_argument("--max-days", type=float, default=14, help="look back at most this many days (default 14)")
+    p.add_argument("--limit", type=int, default=2500, help="max high-level matches to keep locally (default 2500)")
+    p.add_argument("--min-seed-players", type=int, default=4)
+    p.set_defaults(func=cmd_refresh)
 
     p = sub.add_parser("match", help="lane-vs-jungle report for one match")
     p.add_argument("match_id", type=int)

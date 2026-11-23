@@ -1,15 +1,45 @@
 // Hero grid and hero detail: movement by minute, item timings, buys against an enemy.
-import { ACTIVITY_LABEL, ACTIVITY_ORDER, activityColor, api, clock, investCards, itemTimeline, slotLegend, cssVar, getMeta, h, heroBanner, heroIcon, heroName, heroVars, itemIcon, loadPlot, nameArt, pct, plotStyle, rateRange, segmented, shopCard, SLOT_VARS, souls, sortableTable, swatch, tabs, tilt, ZONE_VARS } from "../ui.js";
+import { abilityBody, abilityIcon, ACTIVITY_LABEL, ACTIVITY_ORDER, activityColor, api, clock, investCards, itemTimeline, slotLegend, cssVar, getMeta, h, heroBanner, heroIcon, heroName, heroVars, itemIcon, loadPlot, nameArt, pct, plotStyle, rateRange, segmented, shopCard, SLOT_VARS, souls, sortableTable, swatch, tabs, tilt, ZONE_VARS } from "../ui.js";
 
 
 const SORTS = [
   ["games", "Most played", (r) => r.games],
   ["win_rate", "Highest win rate", (r) => r.win_rate],
-  ["jungle_0_10", "Most jungle time early", (r) => r.jungle_0_10],
   ["name", "Name", null],
 ];
+// measured traits (analysis.hero_traits): top quarter of heroes for each
+const TRAITS = {
+  hard_cc: ["Hard CC", "Puts the most stun, silence, sleep, root and similar CC on enemies (top quarter of heroes)"],
+  sustain: ["Sustain", "Heals the most per minute, itself or allies (top quarter of heroes)"],
+  frontline: ["Tanky", "Takes the most damage and builds the most vitality (top quarter of heroes)"],
+  early_jungle: ["Early jungler", "Spends the most of the first 10 minutes in the jungle (top quarter of heroes)"],
+};
+const BUILD = {
+  gun: ["Gun", "Players build mostly weapon items"], hybrid: ["Hybrid", "Players split weapon and spirit items"],
+  spirit: ["Spirit", "Players build mostly spirit items"],
+};
+const GROUPS = [["role", "Role"], ["farm", "Farm priority"], ["type", "Valve type"], ["build", "Gun / spirit"], ["none", "No groups"]];
+// measured from our matches (analysis.hero_traits)
+const FARM = {
+  core: ["Core", "Usually one of the team's two richest players: gets farm priority"],
+  flex: ["Flex", "Middle farm priority"],
+  support: ["Low farm", "Rarely among the team's two richest: plays off little farm"],
+};
+const ROLE_PLURAL = { "Late carry": "Late carries", "Off carry": "Off carries", Frontliner: "Frontliners", Support: "Supports", Pick: "Picks" };
+const LANE = { mid: ["Mid lane", "Lanes in the middle lane (Broadway) more often than a third of the time"],
+  side: ["Side lane", "Lanes in a side lane (York or Greenwich) more often than usual"] };
+// Valve's hero types, in the order the hero select shows them, with what each means in play
+const TYPES = [
+  ["assassin", "Assassins", "Mobile damage dealers who pick off isolated targets"],
+  ["marksman", "Marksmen", "Ranged damage, mostly from the gun"],
+  ["mystic", "Mystics", "Spirit damage, area control and utility"],
+  ["brawler", "Brawlers", "Close-range frontliners and initiators"],
+  ["healer", "Healers", "Keep teammates alive; heals, barriers and saves"],
+];
+const TYPE_ONE = { assassin: "Assassin", marksman: "Marksman", mystic: "Mystic", brawler: "Brawler", healer: "Healer" };
+const typeLabel = (t) => TYPE_ONE[t] ?? t ?? "";
 
-const HERO_TABS = [["styles", "Playstyles"], ["players", "Top players"], ["builds", "Builds"], ["lanes", "Lanes"], ["items", "Item timings"], ["movement", "Movement"], ["counters", "Against enemies"]];
+const HERO_TABS = [["styles", "Playstyles"], ["abilities", "Abilities"], ["players", "Top players"], ["builds", "Builds"], ["lanes", "Lanes"], ["items", "Item timings"], ["movement", "Movement"], ["counters", "Against enemies"]];
 const audience = (top) => (top ? "leaderboard players" : "players in these matches");
 const topParam = (top) => (top ? "?top=1" : "");
 
@@ -18,43 +48,114 @@ export async function renderHeroes(view, params) {
   const meta = await getMeta();
   const top = params.get("top") === "1";
   const sort = params.get("sort") ?? "games";
-  const rows = (await api(`/api/heroes?top=${top}`)).filter((r) => meta.heroes[r.hero_id]);
+  const group = params.get("group") ?? "role";
+  const want = new Set((params.get("tags") ?? "").split(",").filter(Boolean));
+  const all = (await api(`/api/heroes?top=${top}`)).filter((r) => meta.heroes[r.hero_id]);
 
-  const nav = (changes) => {
-    const next = new URLSearchParams(params);
-    for (const [k, v] of Object.entries(changes)) { if (v) next.set(k, v); else next.delete(k); }
-    location.hash = `#/heroes?${next}`;
-  };
-  const [, , sortFn] = SORTS.find(([k]) => k === sort) ?? SORTS[0];
-  rows.sort(sortFn ? (a, b) => (sortFn(b) ?? -1) - (sortFn(a) ?? -1) : (a, b) => heroName(meta, a.hero_id).localeCompare(heroName(meta, b.hero_id)));
-
-  const chip = (label, active, changes) => h("a", { class: "chip", href: (() => {
+  const href = (changes) => {
     const next = new URLSearchParams(params);
     for (const [k, v] of Object.entries(changes)) { if (v) next.set(k, v); else next.delete(k); }
     return `#/heroes?${next}`;
-  })(), "aria-current": active ? "true" : null }, label);
-  const head = h("div", { class: "home-head" },
-    h("div", {}, h("h1", {}, "Heroes"), h("p", { class: "lede" }, `How ${audience(top)} play each hero: playstyles, builds, movement.`)),
-    h("div", { class: "controls" },
-      h("div", { class: "chips" }, chip("Everyone", !top, { top: "" }), chip("Leaderboard players", top, { top: "1" })),
-      h("div", { class: "chips" }, SORTS.map(([k, label]) => chip(label, k === sort, { sort: k === "games" ? "" : k })))));
-  if (!rows.length) {
+  };
+  const chip = (label, active, changes, tip = null) => h("a", { class: "chip", href: href(changes), "aria-current": active ? "true" : null, "data-tip": tip }, label);
+  const [, , sortFn] = SORTS.find(([k]) => k === sort) ?? SORTS[0];
+  const byName = (a, b) => heroName(meta, a.hero_id).localeCompare(heroName(meta, b.hero_id));
+  for (const r of all) r.type = meta.heroes[r.hero_id]?.type;
+  const rows = all.filter((r) => [...want].every((t) => (r.traits ?? []).includes(t) || r.damage === t || r.type === t
+    || (r.roles ?? []).includes(t) || r.farm === t || r.lane === t))
+    .sort(sortFn ? (a, b) => (sortFn(b) ?? -1) - (sortFn(a) ?? -1) || byName(a, b) : byName);
+
+  const toggleTag = (t) => { const n = new Set(want); if (n.has(t)) n.delete(t); else n.add(t); return { tags: [...n].join(",") }; };
+  const tagChips = (r) => {
+    const hm = meta.heroes[r.hero_id] ?? {};
+    const pctTip = r.top2_share != null ? ` (top-2 earner in ${pct(r.top2_share)} of games)` : "";
+    return h("span", { class: "htags" },
+      (r.roles ?? []).map((x, i) => h("span", { class: `htag community${i ? " second" : ""}`, "data-tip": `${meta.roles?.about?.[x] ?? x}. ${meta.roles?.source ?? ""}` }, x)),
+      r.farm ? h("span", { class: `htag farm-${r.farm}`, "data-tip": `${FARM[r.farm][1]}${pctTip} (measured)` }, FARM[r.farm][0]) : null,
+      r.lane ? h("span", { class: "htag", "data-tip": `${LANE[r.lane][1]}: ${pct(r.mid_share)} of games in the middle lane (measured)` }, LANE[r.lane][0]) : null,
+      r.damage ? h("span", { class: `htag dmg-${r.damage}`, "data-tip": `${BUILD[r.damage][1]} (measured)` }, BUILD[r.damage][0]) : null,
+      (r.traits ?? []).map((t) => h("span", { class: "htag", "data-tip": `${TRAITS[t]?.[1]} (measured)` }, TRAITS[t]?.[0] ?? t)),
+      (hm.tags ?? []).slice(0, 1).map((x) => h("span", { class: "htag role", "data-tip": `Valve's hero-card tags: ${(hm.tags ?? []).join(", ")}` }, x)));
+  };
+  const complexity = (n) => n ? h("span", { class: "cx", "data-tip": `Valve complexity ${n} of 4: how demanding the kit is, not how strong` }, "●".repeat(n) + "○".repeat(Math.max(0, 4 - n))) : null;
+  const card = (r, i) => h("a", { class: "hero-card", href: `#/heroes/${r.hero_id}${topParam(top)}`, "aria-label": heroName(meta, r.hero_id) },
+    h("span", { class: "tile", style: { ...heroVars(meta, r.hero_id), "--tilt": tilt(i) } },
+      h("span", { class: "art" }, h("img", { src: meta.heroes[r.hero_id].card, alt: "", loading: "lazy" })),
+      nameArt(meta, r.hero_id)),
+    h("span", { class: "hstats" }, h("span", { class: "won" }, `${pct(r.win_rate)} won`), h("span", {}, `${r.games} games`),
+      complexity(meta.heroes[r.hero_id]?.complexity)),
+    tagChips(r));
+
+  const roleNames = (meta.roles?.order ?? []).filter((k) => all.some((r) => (r.roles ?? [])[0] === k));
+  const go = (changes) => { location.hash = href(changes); };
+  const activeGroup = roleNames.length ? group : group === "role" ? "type" : group;
+  const select = (label, value, options, onChange) => h("label", { class: "hc-select" }, h("span", {}, label),
+    h("select", { onchange: (e) => onChange(e.target.value) }, options.map(([k, text]) => h("option", { value: k, selected: k === value }, text))));
+  // one filter pill: styled like the matching tag on the hero cards
+  const pill = (key, label, tip) => h("a", { class: "chip sm", href: href(toggleTag(key)), "aria-pressed": String(want.has(key)), "data-tip": tip }, label);
+  const fgroup = (label, children) => h("div", { class: "fgroup" }, h("h3", { class: "flabel" }, label), h("div", { class: "fpills" }, children));
+  const head = h("div", { class: "heroes-head" },
+    h("h1", {}, "Heroes"),
+    h("p", { class: "lede" }, `How ${audience(top)} play each hero: roles, abilities, playstyles, builds.`));
+  // filter sidebar: view settings first, then filters; folds into a collapsible block on phones
+  const sideBody = [
+    fgroup("Players", segmented([["all", "Everyone"], ["top", "Leaderboard"]], top ? "top" : "all", (v) => go({ top: v === "top" ? "1" : "" }), "Players")),
+    h("div", { class: "fgroup two" },
+      h("label", {}, h("span", { class: "flabel" }, "Group by"),
+        h("select", { onchange: (e) => go({ group: e.target.value === "role" ? "" : e.target.value }) },
+          GROUPS.filter(([k]) => k !== "role" || roleNames.length).map(([k, text]) => h("option", { value: k, selected: k === activeGroup }, text)))),
+      h("label", {}, h("span", { class: "flabel" }, "Sort"),
+        h("select", { onchange: (e) => go({ sort: e.target.value === "games" ? "" : e.target.value }) },
+          SORTS.map(([k, text]) => h("option", { value: k, selected: k === sort }, text))))),
+    h("div", { class: "fsep" }, h("span", {}, `${rows.length} of ${all.length} heroes`),
+      want.size ? h("a", { class: "fclear", href: href({ tags: "" }) }, "Clear filters") : null),
+    roleNames.length ? fgroup("Role", roleNames.map((k) => pill(k, k, meta.roles?.about?.[k]))) : null,
+    fgroup("Farm priority", Object.entries(FARM).map(([k, [label, tip]]) => pill(k, label, tip))),
+    fgroup("Build", Object.entries(BUILD).map(([k, [label, tip]]) => pill(k, label, tip))),
+    fgroup("Lane", Object.entries(LANE).map(([k, [label, tip]]) => pill(k, label, tip))),
+    fgroup("Traits", Object.entries(TRAITS).map(([k, [label, tip]]) => pill(k, label, tip))),
+  ];
+  const sidebar = h("aside", { class: "heroes-side" },
+    h("details", { class: "side-fold", open: matchMedia("(min-width: 900px)").matches || want.size > 0 },
+      h("summary", {}, "Filters", want.size ? h("span", { class: "muted" }, ` (${want.size})`) : null), sideBody));
+  if (!all.length) {
     view.replaceChildren(head, h("p", { class: "empty" }, "No hero data yet. Build some matches first."));
     return null;
   }
-  const grid = h("div", { class: "hero-grid" }, rows.map((r, i) =>
-    h("a", { class: "hero-card", href: `#/heroes/${r.hero_id}${topParam(top)}`, "aria-label": heroName(meta, r.hero_id) },
-      h("span", { class: "tile", style: { ...heroVars(meta, r.hero_id), "--tilt": tilt(i) } },
-        h("span", { class: "art" }, h("img", { src: meta.heroes[r.hero_id].card, alt: "", loading: "lazy" })),
-        nameArt(meta, r.hero_id)),
-      h("span", { class: "hstats" },
-        h("span", { class: "won" }, `${pct(r.win_rate)} won`),
-        h("span", {}, `${r.games} games`)))));
-  view.replaceChildren(head, grid);
+  const mode = roleNames.length ? group : group === "role" ? "type" : group;
+  let sections;
+  if (mode === "none") sections = [[null, rows]];
+  else if (mode === "build") sections = ["gun", "hybrid", "spirit"].map((k) => [BUILD[k][0], rows.filter((r) => r.damage === k), BUILD[k][1]]);
+  else if (mode === "farm") sections = Object.entries(FARM).map(([k, [label, tip]]) => [label, rows.filter((r) => r.farm === k), tip]);
+  else if (mode === "type") sections = TYPES.map(([k, label, tip]) => [label, rows.filter((r) => r.type === k), tip]);
+  else sections = roleNames.map((k) => [ROLE_PLURAL[k] ?? k, rows.filter((r) => (r.roles ?? [])[0] === k), meta.roles?.about?.[k]]);
+  let i = 0;
+  const body = sections.filter(([, list]) => list.length).map(([title, list, about]) => h("section", { class: "hero-group" },
+    title ? h("h2", { class: "hero-group-title" }, title, h("span", { class: "muted small" }, ` ${list.length}`),
+      about ? h("span", { class: "about" }, about) : null) : null,
+    h("div", { class: "hero-grid" }, list.map((r) => card(r, i++)))));
+  view.replaceChildren(head, h("div", { class: "heroes-layout" }, sidebar,
+    h("div", { class: "heroes-main" }, rows.length ? body : h("p", { class: "empty" }, "No hero has all of these tags. Clear a filter."))));
   return null;
 }
 
 // ------------------------------------------------------------------ detail
+// Valve's type, complexity and hero-card tags, plus its one-line role blurb
+function heroIdentity(meta, heroId, measured = null) {
+  const hm = meta.heroes[heroId] ?? {};
+  if (!hm.type) return null;
+  return h("div", { class: "hero-identity" },
+    (hm.roles ?? []).map((x, i) => h("span", { class: `htag community${i ? " second" : ""}`, "data-tip": `${meta.roles?.about?.[x] ?? x}. ${meta.roles?.source ?? ""}` }, x)),
+    h("span", { class: "htag role", "data-tip": "Valve's hero type" }, typeLabel(hm.type)),
+    hm.complexity ? h("span", { class: "cx", "data-tip": `Valve complexity ${hm.complexity} of 4: how demanding the kit is, not how strong` },
+      "●".repeat(hm.complexity) + "○".repeat(Math.max(0, 4 - hm.complexity))) : null,
+    (hm.tags ?? []).map((t) => h("span", { class: "htag" }, t)),
+    hm.gun ? h("span", { class: "htag", "data-tip": "Weapon type" }, hm.gun) : null,
+    measured?.farm ? h("span", { class: `htag farm-${measured.farm}`, "data-tip": `${FARM[measured.farm][1]} (top-2 earner in ${pct(measured.top2_share)} of games)` }, FARM[measured.farm][0]) : null,
+    measured?.lane ? h("span", { class: "htag", "data-tip": `${pct(measured.mid_share)} of games in the middle lane` }, LANE[measured.lane][0]) : null,
+    hm.blurb ? h("span", { class: "blurb" }, hm.blurb) : null);
+}
+
 export async function renderHero(view, heroId, params) {
   const top = params.get("top") === "1";
   const [meta, d, styles] = await Promise.all([
@@ -84,6 +185,7 @@ export async function renderHero(view, heroId, params) {
   const head = heroBanner(meta, heroId, {
     back,
     after: [
+      heroIdentity(meta, heroId, d.traits),
       h("div", { class: "filters", style: { marginTop: "1.1rem" } }, toggle, h("a", { class: "back", style: { margin: 0 }, href: `#/pro?hero=${heroId}` }, `Matches with ${name}`)),
       h("dl", { class: "stats" },
         stat("Games", d.games.toLocaleString()),
@@ -96,7 +198,7 @@ export async function renderHero(view, heroId, params) {
   });
   const tabBar = tabs(HERO_TABS, tab, (k) => link({ tab: k === "styles" ? "" : k }));
 
-  const stylesSection = playstylesSection(styles, meta, name);
+  const stylesSection = playstylesSection(styles, meta, name, heroId);
 
   let Plot = null;
   try { Plot = await loadPlot(); } catch (err) { console.error(err); }
@@ -171,7 +273,7 @@ export async function renderHero(view, heroId, params) {
       counterBody.replaceChildren(h("p", { class: "error" }, `Couldn't compare: ${err.message}`));
     }
   }
-  const panes = { players: () => topPlayersSection(heroId, meta, name), styles: () => stylesSection, items: () => itemsSection, movement: () => movement, counters: () => counters,
+  const panes = { abilities: () => abilitiesSection(heroId, meta, name, d.ability_usage), players: () => topPlayersSection(heroId, meta, name), styles: () => stylesSection, items: () => itemsSection, movement: () => movement, counters: () => counters,
     builds: () => buildsSection(heroId, meta, name), lanes: () => lanesSection(heroId, meta, name, top) };
   view.style.setProperty("--hero", meta.heroes[heroId]?.color ?? "");
   view.replaceChildren(head, tabBar, panes[tab]());
@@ -252,7 +354,7 @@ function counterTables(c, meta, vs, heroNameText) {
 }
 
 // ------------------------------------------------------------------ playstyles
-function playstylesSection(data, meta, heroNameText) {
+function playstylesSection(data, meta, heroNameText, heroId = null) {
   const section = h("section", {});
   if (!data.styles?.length) {
     section.append(h("p", { class: "muted" }, "Not enough games to tell playstyles apart yet."));
@@ -262,6 +364,11 @@ function playstylesSection(data, meta, heroNameText) {
     `${heroNameText} games grouped by what players did: items, ability focus, damage type, movement and where their souls came from. ` +
     "Families are the main split, variants are differences inside a family. Win rates are descriptive: a style's players may simply be better."));
   const abilityName = (n) => data.ability_names?.[Number(n) - 1] ?? `ability ${n}`;
+  // icon + name with the ability tooltip, when the hero's abilities are known
+  const abilityRef = (n) => {
+    const id = meta.hero_abilities?.[heroId]?.[Number(n) - 1];
+    return id && meta.abilities?.[id] ? h("span", { class: "ability-ref", "data-ability": id }, abilityIcon(meta, id, { size: 18 }), " ", meta.abilities[id].name) : null;
+  };
   const minutes = (s) => (s == null ? "–" : clock(s));
   const icons = (list) => h("div", { class: "icons" }, list.map((x) =>
     itemIcon(meta, x.item_id, `${meta.items[x.item_id]?.name ?? x.item_id}\n${pct(x.rate)} buy it${x.median_s != null ? `, median ${clock(x.median_s)}` : ""}`)));
@@ -282,8 +389,9 @@ function playstylesSection(data, meta, heroNameText) {
       h("div", { class: "row" }, h("span", {}, "Mid (10–20)"), s.core.mid.length ? icons(s.core.mid) : h("span", { class: "muted" }, "–")),
       h("div", { class: "row" }, h("span", {}, "Late (20+)"), s.core.late.length ? icons(s.core.late) : h("span", { class: "muted" }, "–")),
       h("div", { class: "row" }, h("span", {}, "Abilities"),
-        h("span", {}, `Most points by 15:00 into ${s.ability_focus.name ?? abilityName(s.ability_focus.slot)}`,
-          order ? `. First upgrades: ${[...order.order].map(abilityName).join(" → ")}` : "")),
+        h("span", {}, `Most points by 15:00 into `,
+          abilityRef(s.ability_focus.slot) ?? (s.ability_focus.name ?? abilityName(s.ability_focus.slot)),
+          order ? [h("br"), "First upgrades: ", [...order.order].map((n, i) => [i ? " › " : "", abilityRef(n) ?? abilityName(n)])] : null)),
       h("dl", { class: "plan" },
         h("div", {}, h("dt", {}, "Leaves lane"), h("dd", {}, minutes(p.left_lane_s))),
         h("div", {}, h("dt", {}, "Souls at 10:00"), h("dd", {}, p.nw_10 != null ? souls(p.nw_10) : "–")),
@@ -310,6 +418,41 @@ function playstylesSection(data, meta, heroNameText) {
   return section;
 }
 
+
+// ------------------------------------------------------------------ abilities tab
+function abilitiesSection(heroId, meta, heroNameText, usage) {
+  const ids = meta.hero_abilities?.[heroId] ?? [];
+  if (!ids.length) return h("p", { class: "empty" }, "No ability data for this hero.");
+  const bySlot = Object.fromEntries((usage?.slots ?? []).map((u) => [u.slot, u]));
+  const idOfSlot = (n) => ids[Number(n) - 1];
+  const bar = (label, v, tip) => v == null ? null : h("div", { class: "row", "data-tip": tip },
+    h("div", {}, label, h("div", { class: "bar" }, h("span", { style: { width: `${Math.round(v * 100)}%` } }))),
+    h("b", { class: "num" }, pct(v)));
+  const orders = usage?.unlock_orders?.length ? h("div", { class: "unlock-orders" },
+    h("span", { class: "small muted" }, "Unlock order"),
+    usage.unlock_orders.map((o) => h("span", { class: "unlock-order", "data-tip": `${pct(o.share)} of games unlock abilities in this order` },
+      [...o.order].map((n, i) => [i ? h("span", { class: "arrow" }, "›") : null, abilityIcon(meta, idOfSlot(n), { size: 26 })]),
+      h("span", { class: "small muted" }, ` ${pct(o.share)}`)))) : null;
+  return h("section", {},
+    h("p", { class: "lede", style: { marginBottom: "0.8rem" } },
+      `What each of ${heroNameText}'s abilities does, and how players level them in ${usage ? usage.games.toLocaleString() : "these"} high-level games. ` +
+      "Upgrades cost 1, 2 and 5 ability points (I, II, III). Hover an ability anywhere in the app to see this card."),
+    orders,
+    h("div", { class: "ability-grid-cards" }, ids.map((id) => {
+      const a = meta.abilities?.[id];
+      if (!a) return null;
+      const u = bySlot[a.slot];
+      return h("article", { class: `ability-card${a.slot === 4 ? " ult" : ""}` },
+        h("div", { class: "itip-head" }, h("img", { src: a.icon ?? "", alt: "" }),
+          h("div", {}, h("div", { class: "slot-n" }, a.slot === 4 ? "Ultimate" : `Ability ${a.slot}`), h("h3", {}, a.name),
+            a.tip?.quip ? h("small", { class: "muted" }, a.tip.quip) : null)),
+        abilityBody(a),
+        u ? h("div", { class: "usage" },
+          bar("Upgraded first", u.first_upgrade, "Share of games where this was the first ability upgraded"),
+          bar("Maxed first", u.first_maxed, "Share of games where this reached tier III before any other ability"),
+          bar("Points by 15:00", u.points_15, "Average share of all ability points spent on it by 15:00")) : null);
+    })));
+}
 
 // ------------------------------------------------------------------ top players tab
 const TRAIT_FMT = { souls: (v) => souls(v), pct: (v) => pct(v), time: (v) => clock(v), count: (v) => (Math.round(v * 10) / 10).toString(), number: (v) => Math.round(v).toLocaleString() };

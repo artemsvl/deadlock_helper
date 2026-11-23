@@ -9,7 +9,7 @@ second, along with item buy/sell times and soul sources.
 ```sh
 uv sync
 cp .env.example .env     # then fill in what you want (all optional)
-uv run pytest            # 60 tests, offline (fixture = a real match, trimmed)
+uv run pytest            # 61 tests, offline (fixture = a real match, trimmed)
 ```
 
 Settings in `.env` (gitignored):
@@ -94,7 +94,16 @@ uv run deadlock-helper serve        # http://127.0.0.1:8765, opens a browser tab
   - **Buy vs buy:** pick an item. "An enemy bought it" lists what players buy in the 8 minutes after;
     "you bought it" lists what the enemy team buys in answer (Bullet Lifesteal → Healbane 28% vs 2%).
 - **Pro matches:** recent high-level games, filtered by hero or by number of leaderboard players.
+- **Heroes** list, grouped by community role (late carry, off carry, frontliner, support, pick; from
+  TPose Gaming's all-hero list, cross-checked with Metabot), by measured farm priority (core / flex / low
+  farm), Valve's hero type, or gun / hybrid / spirit. Sort by games, win rate or name; filter by any tag.
+  Measured tags: farm priority (how often a top-2 earner on its team), lane lean (mid or side, only when
+  clearly off a third), gun/spirit (what players build), Hard CC, Sustain, Frontline, Early jungler.
+  Valve's complexity and hero-card tags come from the game data.
 - **Heroes**, in tabs per hero:
+  - **Abilities:** what each ability does (the game's own text and numbers, upgrade tiers I/II/III) and how
+    players level them: unlock orders, upgraded first, maxed first, share of points by 15:00. Hovering any
+    ability anywhere shows the same card.
   - **Top players:** leaderboard players with 6+ games on the hero, by ladder rank or by (shrunk) win rate
     on it, with their usual style and build, the numbers where they differ most from other players of the
     hero, signature items, and replays.

@@ -33,6 +33,8 @@ REFERENCE_MIN_LB = 4  # benchmark matches: at least this many leaderboard player
 MIN_REFERENCE_GAMES = 40
 MIN_PEER_GAMES = 30
 PLAN_PRIOR_GAMES = 20  # per-enemy win rates are shrunk toward the style's overall rate with this weight
+FARM_CORE, FARM_SUPPORT = 0.45, 0.20  # share of games as one of the team's two richest players
+LANE_MID, LANE_SIDE = 0.40, 0.27  # share of games laning in the middle lane (a third would be no preference)
 BUILD_TIMELINE_MIN_GAMES = 12  # a build gets purchase timelines once this many of its games are in the data
 PLAN_PRIOR_STYLE = 60  # a style's / build's overall win rate is shrunk toward the hero's with this weight
 
@@ -113,6 +115,7 @@ class Dataset:
         self._counterplay = None
         self._invest = None
         self._top_players: dict[int, dict[str, Any]] = {}
+        self._traits = None
         if not version:
             self.matches = pl.DataFrame()
             self.players = pl.DataFrame()
@@ -267,6 +270,60 @@ class Dataset:
         )
         return _clean(out)
 
+    def hero_traits(self) -> dict[int, dict[str, Any]]:
+        """Measured traits per hero: damage type and the things a hero does far more than most heroes.
+
+        A trait is given when the hero is in the top quarter of heroes for that measure."""
+        if getattr(self, "_traits", None) is not None:
+            return self._traits
+        out: dict[int, dict[str, Any]] = {}
+        cp = self.counterplay()
+        f = self.features
+        if cp is None or f.is_empty():
+            self._traits = out
+            return out
+        prof = cp.hero_profiles()
+        feat = f.group_by("hero_id").agg(
+            jungle=pl.col("jungle_0_10").mean(), taken=pl.col("damage_taken_per_min").median(),
+            vit=pl.col("spend_vitality_20").mean(),
+            # what players build, not where damage comes from (Wraith's Card Trick counts as ability damage)
+            lean=pl.col("spend_spirit_20").mean() - pl.col("spend_weapon_20").mean())
+        # farm priority (net-worth rank on own team) and which lane the hero lanes in
+        pr = (self.players.with_columns(nw_rank=pl.col("net_worth").rank("ordinal", descending=True).over("match_id", "team"))
+              .group_by("hero_id").agg(top2=(pl.col("nw_rank") <= 2).mean(), nw_rank=pl.col("nw_rank").mean(),
+                                       mid=(pl.col("laning_lane") == "blue").mean()))
+        t = prof.join(feat, on="hero_id", how="left").join(pr, on="hero_id", how="left").filter(pl.col("games") >= 30)
+        if t.is_empty():
+            self._traits = out
+            return out
+        q = lambda c: float(t[c].quantile(0.75))  # noqa: E731
+        z = lambda c: (pl.col(c) - pl.col(c).mean()) / pl.col(c).std()  # noqa: E731
+        t = t.with_columns(front=z("taken") + z("vit"))
+        cut = {"cc": q("cc_dealt_per10"), "heal": q("heal_per_min"), "jungle": q("jungle"), "front": q("front")}
+        for r in t.iter_rows(named=True):
+            sp = r["spirit_share"]
+            lean = r["lean"] or 0.0
+            damage = "spirit" if lean >= 0.15 else "gun" if lean <= -0.1 else "hybrid"
+            traits = []
+            if r["cc_dealt_per10"] >= cut["cc"]:
+                traits.append("hard_cc")
+            if r["heal_per_min"] >= cut["heal"]:
+                traits.append("sustain")
+            if r["front"] >= cut["front"]:
+                traits.append("frontline")
+            if r["jungle"] is not None and r["jungle"] >= cut["jungle"]:
+                traits.append("early_jungle")
+            top2 = r["top2"] or 0.0
+            farm = "core" if top2 >= FARM_CORE else "support" if top2 <= FARM_SUPPORT else "flex"
+            mid = r["mid"]
+            lane = "mid" if mid is not None and mid >= LANE_MID else "side" if mid is not None and mid <= LANE_SIDE else None
+            out[int(r["hero_id"])] = {"damage": damage, "spirit_share": sp, "build_lean": lean, "traits": traits,
+                                      "farm": farm, "top2_share": top2, "nw_rank": r["nw_rank"], "lane": lane, "mid_share": mid,
+                                      "cc_per10": r["cc_dealt_per10"], "heal_per_min": r["heal_per_min"],
+                                      "jungle_0_10": r["jungle"], "taken_per_min": r["taken"], "vitality_20": r["vit"]}
+        self._traits = out
+        return out
+
     def hero_detail(self, hero_id: int, top_only: bool) -> dict[str, Any]:
         p = self._players(top_only)
         hp = p.filter(pl.col("hero_id") == hero_id) if not p.is_empty() else p
@@ -281,6 +338,8 @@ class Dataset:
             "curve": self._curve(hp),
             "activity_curve": self._activity_curve(hp),
             "invest": self.invest_overview(hp),
+            "ability_usage": self.hero_ability_usage(hero_id),
+            "traits": self.hero_traits().get(hero_id),
             "items": self._items(hp),
             "opponents": self._opponents(hp),
         }
@@ -609,6 +668,36 @@ class Dataset:
             "styles": [{"name": s["style"], "games": s["count"]} for s in styles],
             "examples": examples,
         }
+
+    # ------------------------------------------------------------------ ability usage
+    def hero_ability_usage(self, hero_id: int) -> dict[str, Any] | None:
+        """How this hero's players level abilities: unlock orders, first upgrade, first maxed, share of points by 15:00."""
+        f = self.features.filter(pl.col("hero_id") == hero_id) if not self.features.is_empty() else self.features
+        if f.height < 20:
+            return None
+        unlock = f["ability_unlock_order"].drop_nulls()
+        orders = unlock.value_counts(sort=True).head(3)
+        ups = [u for u in f["ability_upgrade_order"].drop_nulls().to_list() if u]
+
+        def first_maxed(order: str) -> str | None:
+            seen: dict[str, int] = {}
+            for c in order:
+                seen[c] = seen.get(c, 0) + 1
+                if seen[c] == 3:
+                    return c
+            return None
+        firsts = [u[0] for u in ups]
+        maxed = [m for m in (first_maxed(u) for u in ups) if m]
+        slots = []
+        for n in range(1, 5):
+            col = f[f"ability{n}_points_15"].drop_nulls()
+            slots.append({"slot": n,
+                          "first_upgrade": firsts.count(str(n)) / len(firsts) if firsts else None,
+                          "first_maxed": maxed.count(str(n)) / len(maxed) if maxed else None,
+                          "points_15": float(col.mean()) if col.len() else None})
+        return {"games": f.height,
+                "unlock_orders": [{"order": r[0], "share": r[1] / unlock.len()} for r in orders.iter_rows()] if unlock.len() else [],
+                "slots": slots}
 
     # ------------------------------------------------------------------ best players per hero
     # (key, label, unit, higher-is-"more") for describing how a player plays relative to the hero's norm

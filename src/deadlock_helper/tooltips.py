@@ -68,3 +68,63 @@ def item_tooltip(item: dict[str, Any]) -> dict[str, Any]:
         if desc:
             sections.append({"type": item.get("activation") or "", "text": plain(desc), "important": [], "stats": []})
     return {"activation": item.get("activation"), "sections": sections}
+
+
+# ---------------------------------------------------------------------- hero abilities
+_LEAD_NUM = re.compile(r"^\s*(-?\d+(?:\.\d+)?)")
+ABILITY_HEADER_PROPS = ("AbilityCooldown", "AbilityCharges", "AbilityDuration", "AbilityCastRange", "Radius", "AbilityChannelTime")
+UPGRADE_COSTS = (1, 2, 5)  # ability points per upgrade tier
+
+
+def _ability_stat(prop: dict[str, Any]) -> list[str] | None:
+    """Like _stat, but values may carry units ("13m") and negative/disabled values are skipped."""
+    label = prop.get("label")
+    m = _LEAD_NUM.match(str(prop.get("value") or ""))
+    if not label or not m:
+        return None
+    n = float(m.group(1))
+    if n == 0 or (prop.get("disable_value") is not None and str(prop.get("value")) == str(prop.get("disable_value"))) or n < 0 and "Cooldown" in label:
+        return None
+    return [f"{n:g}{prop.get('postfix') or ''}", label]
+
+
+def ability_tooltip(ability: dict[str, Any]) -> dict[str, Any]:
+    """Name-independent tooltip for a hero ability: summary, description sections with their key values,
+    base stats (cooldown, charges, range...) and the three upgrade tiers."""
+    props = ability.get("properties") or {}
+    desc = ability.get("description") or {}
+    sections = []
+    for sec in (ability.get("tooltip_details") or {}).get("info_sections") or []:
+        stats = []
+        for block in sec.get("properties_block") or []:
+            prefix = plain(block.get("loc_string")).rstrip(":").strip()
+            for p in block.get("properties") or []:
+                key = p.get("important_property")
+                if key and (st := _ability_stat(props.get(key) or {})) is not None:
+                    stats.append([st[0], f"{prefix}: {st[1]}" if prefix else st[1]])
+                elif p.get("status_effect_name") and (st := _ability_stat(props.get(p.get("status_effect_value")) or {})) is not None:
+                    stats.append([st[0], p["status_effect_name"]])
+        text = plain(sec.get("loc_string"))
+        if text or stats:
+            sections.append({"text": text, "stats": stats})
+    if not sections and desc.get("desc"):
+        sections.append({"text": plain(desc["desc"]), "stats": []})
+    header = [st for k in ABILITY_HEADER_PROPS if (st := _ability_stat(props.get(k) or {})) is not None]
+    upgrades = []
+    for i, up in enumerate((ability.get("upgrades") or [])[:3]):
+        text = plain(desc.get(f"t{i + 1}_desc"))
+        if not text:
+            parts = []
+            for pu in up.get("property_upgrades") or []:
+                prop = props.get(pu.get("name")) or {}
+                label = prop.get("label") or pu.get("name")
+                bonus = str(pu.get("bonus"))
+                if pu.get("upgrade_type") == "EAddToScale":
+                    parts.append(f"+{bonus} spirit scaling on {label}")
+                else:
+                    sign = "" if bonus.startswith("-") else "+"
+                    unit = "" if bonus[-1:].isalpha() else (prop.get("postfix") or "")  # "15m" already has its unit
+                    parts.append(f"{sign}{bonus}{unit} {label}")
+            text = ", ".join(parts)
+        upgrades.append({"tier": i + 1, "cost": UPGRADE_COSTS[i], "text": text})
+    return {"quip": plain(desc.get("quip")), "header": header, "sections": sections, "upgrades": upgrades}

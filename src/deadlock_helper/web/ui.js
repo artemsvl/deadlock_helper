@@ -160,6 +160,39 @@ function itemTip(id, extra) {
   return node;
 }
 
+// Hero ability: summary, base stats, description sections with their key values, the three upgrade tiers.
+export function abilityBody(a) {
+  const tip = a?.tip;
+  if (!tip) return [];
+  return [
+    tip.header.length ? h("div", { class: "itip-imp" }, tip.header.map(([v, l]) => h("span", {}, h("b", {}, v), l))) : null,
+    tip.sections.map((sec) => h("div", { class: "itip-sec" },
+      sec.text ? h("p", {}, sec.text) : null,
+      sec.stats.length ? h("ul", {}, sec.stats.map(([v, l]) => h("li", {}, h("b", {}, v), " ", l))) : null)),
+    h("div", { class: "itip-sec ability-tiers" }, tip.upgrades.map((u) =>
+      h("div", { class: "tier" }, h("span", { class: "tier-n", "data-tip": `${u.cost} ability point${u.cost > 1 ? "s" : ""}` }, ["I", "II", "III"][u.tier - 1]),
+        h("span", {}, u.text || "–")))),
+  ].filter(Boolean);
+}
+
+function abilityTip(id, extra) {
+  const a = metaCache?.abilities?.[id];
+  if (!a) return null;
+  return h("div", { class: "itip ability-tip" },
+    h("div", { class: "itip-head" },
+      h("img", { src: a.icon ?? "", alt: "" }),
+      h("div", {}, h("b", {}, a.name ?? ""), h("small", {}, a.slot === 4 ? "Ultimate" : `Ability ${a.slot}`, a.tip?.quip ? ` · ${a.tip.quip}` : ""))),
+    abilityBody(a),
+    extra ? h("div", { class: "itip-extra" }, extra) : null);
+}
+
+// An ability icon with the game-style tooltip on hover.
+export function abilityIcon(meta, id, { size = 32 } = {}) {
+  const a = meta.abilities?.[id];
+  return h("img", { class: "ability-icon", src: a?.icon ?? "", alt: a?.name ?? "", "data-ability": id, "data-tip": a?.name ?? "",
+    style: { width: `${size}px`, height: `${size}px` }, loading: "lazy" });
+}
+
 // What the tooltip currently shows. Pointer moves within the same element (or onto another with the
 // same content) only reposition it; rebuilding on every move made its item image flicker.
 let tipKey = null;
@@ -167,13 +200,15 @@ let tipKey = null;
 function showTip(target, x, y) {
   const tip = tooltip();
   const item = target.getAttribute("data-item");
-  const key = item ? `i:${item}|${target.getAttribute("data-tip-extra") ?? ""}` : `t:${target.getAttribute("data-tip")}`;
+  const ability = target.getAttribute("data-ability");
+  const extraTxt = target.getAttribute("data-tip-extra");
+  const key = item ? `i:${item}|${extraTxt ?? ""}` : ability ? `a:${ability}|${extraTxt ?? ""}` : `t:${target.getAttribute("data-tip")}`;
   if (key !== tipKey) {
-    const rich = item ? itemTip(item, target.getAttribute("data-tip-extra")) : null;
+    const rich = item ? itemTip(item, extraTxt) : ability ? abilityTip(ability, extraTxt) : null;
     if (rich) { tip.classList.add("rich"); tip.replaceChildren(rich); }
     else { tip.classList.remove("rich"); tip.textContent = target.getAttribute("data-tip"); }
     // item art loads async on first view: keep the key unset until it can be built
-    tipKey = item && !rich ? null : key;
+    tipKey = (item || ability) && !rich ? null : key;
   }
   tip.hidden = false;
   const pad = 12;
@@ -183,12 +218,12 @@ function showTip(target, x, y) {
 }
 export function hideTip() { tooltip().hidden = true; }
 document.addEventListener("pointermove", (e) => {
-  const t = e.target.closest?.("[data-tip], [data-item]");
+  const t = e.target.closest?.("[data-tip], [data-item], [data-ability]");
   if (t) showTip(t, e.clientX, e.clientY);
   else hideTip();
 });
 document.addEventListener("focusin", (e) => {
-  const t = e.target.closest?.("[data-tip], [data-item]");
+  const t = e.target.closest?.("[data-tip], [data-item], [data-ability]");
   if (t) { const r = t.getBoundingClientRect(); showTip(t, r.left, r.bottom); }
 });
 document.addEventListener("focusout", hideTip);

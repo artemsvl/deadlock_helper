@@ -25,7 +25,7 @@ from .extract import extract_match
 from .geometry import ZONE_TO_DISPLAY, MapGeometry
 from .matchdata import load_or_fetch
 from .review import build_review
-from .tooltips import item_tooltip
+from .tooltips import ability_tooltip, item_tooltip
 
 WEB_DIR = Path(__file__).parent / "web"
 REVIEW_FORMAT = 13  # bump when review/playstyle logic changes so cached reviews are rebuilt
@@ -36,6 +36,8 @@ def _json(obj: Any) -> Response:
 
 
 def build_meta(paths: Paths, geom: MapGeometry) -> dict[str, Any]:
+    from .roles import HERO_ROLES, ROLE_ABOUT, ROLE_ORDER, SOURCE
+
     raw_heroes = json.loads((paths.assets / "heroes.json").read_text())
     raw_items = json.loads((paths.assets / "items.json").read_text())
     heroes = {
@@ -48,10 +50,15 @@ def build_meta(paths: Paths, geom: MapGeometry) -> dict[str, Any]:
             "name_svg": h["images"].get("name_image"),
             "vertical": h["images"].get("top_bar_vertical_image_webp") or h["images"].get("top_bar_vertical_image"),
             "color": (h.get("colors") or {}).get("style_hex"),
+            # Valve's own hero descriptors: type (role family), 1-4 complexity, hero-card tags, weapon class
+            "type": h.get("hero_type"), "complexity": h.get("complexity"), "tags": h.get("tags") or [],
+            "gun": h.get("gun_tag"), "blurb": (h.get("description") or {}).get("role"),
+            "roles": HERO_ROLES.get(h["name"], []),
         }
         for h in raw_heroes
         if h.get("player_selectable") and not h.get("disabled")
     }
+    role_info = {"order": ROLE_ORDER, "about": ROLE_ABOUT, "source": SOURCE}
     items = {
         i["id"]: {
             "name": i.get("name"),
@@ -74,6 +81,7 @@ def build_meta(paths: Paths, geom: MapGeometry) -> dict[str, Any]:
              for r in json.loads(ranks_file.read_text())]
     return {
         "heroes": heroes,
+        "roles": role_info,
         "items": items,
         "ranks": ranks,
         "zones": list(DISPLAY_ZONES),
@@ -231,6 +239,13 @@ def create_app(paths: Paths) -> FastAPI:
     }
     geom = MapGeometry.from_asset(assets.map)
     meta = build_meta(paths, geom)
+    # the four signature abilities of every hero, with game-style tooltips
+    raw_by_id = {i["id"]: i for i in json.loads((paths.assets / "items.json").read_text()) if i.get("type") == "ability"}
+    meta["abilities"] = {
+        a: {**ability_icons[a], "hero_id": hero, "slot": n + 1, "tip": ability_tooltip(raw_by_id[a])}
+        for hero, ids in assets.abilities.items() for n, a in enumerate(ids) if a in raw_by_id
+    }
+    meta["hero_abilities"] = {hero: [a for a in ids if a] for hero, ids in assets.abilities.items()}
     dataset = Dataset(paths, assets=assets)
 
     def leaderboard() -> dict[int, dict[str, Any]]:
@@ -267,7 +282,14 @@ def create_app(paths: Paths) -> FastAPI:
     @app.get("/api/heroes")
     def get_heroes(top: bool = False) -> Response:
         dataset.refresh()
-        return _json(dataset.hero_table(top))
+        traits = dataset.hero_traits()
+        rows = dataset.hero_table(top)
+        from .roles import HERO_ROLES
+
+        for r in rows:
+            r.update(traits.get(r["hero_id"], {}))
+            r["roles"] = HERO_ROLES.get(assets.hero_name(r["hero_id"]), [])
+        return _json(rows)
 
     @app.get("/api/heroes/{hero_id}")
     def get_hero(hero_id: int, top: bool = False) -> Response:

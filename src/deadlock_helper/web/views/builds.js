@@ -99,7 +99,7 @@ function abilityWindow(b) {
   const COST = { 1: 1, 2: 2, 3: 5 };
   for (const a of b.abilities) {
     grid.append(h("div", { class: "arow" },
-      h("span", { class: "aname", "data-tip": a.name ?? "" }, a.icon ? h("img", { src: a.icon, alt: "" }) : null, a.name ?? "Ability"),
+      h("span", { class: "aname", "data-ability": a.id, "data-tip": a.name ?? "" }, a.icon ? h("img", { src: a.icon, alt: "" }) : null, a.name ?? "Ability"),
       order.map((id, i) => {
         if (id !== a.id) return h("span", { class: "step" });
         const tier = tiers[i] ?? 0;

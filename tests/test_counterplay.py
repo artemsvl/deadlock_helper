@@ -65,3 +65,19 @@ def test_responses_window_and_side():
     # the other way round: slot 1 bought 100, the enemy (slot 0) answered with 200
     r = cp.responses(100, "self", hero_id=8, min_with=10)
     assert [i["item_id"] for i in r["items"]] == [200]
+
+
+def test_ability_tooltip_shape():
+    from deadlock_helper.tooltips import ability_tooltip
+
+    a = {"description": {"desc": "Throw a card.", "quip": "Throw cards", "t2_desc": "+40 Damage"},
+         "properties": {"AbilityCooldown": {"value": "8", "label": "Cooldown", "postfix": "s"},
+                        "CastRange": {"value": "15m", "label": "Cast Range", "postfix": "m"}},
+         "tooltip_details": {"info_sections": [{"loc_string": "Throw a card.", "properties_block": [
+             {"loc_string": "Barrier:", "properties": [{"important_property": "CastRange"}]}]}]},
+         "upgrades": [{"property_upgrades": [{"name": "CastRange", "bonus": "5m"}]}, {"property_upgrades": []}, {"property_upgrades": []}]}
+    t = ability_tooltip(a)
+    assert t["header"] == [["8s", "Cooldown"]]
+    assert t["sections"][0]["stats"] == [["15m", "Barrier: Cast Range"]]  # one colon
+    assert [u["text"] for u in t["upgrades"]] == ["+5m Cast Range", "+40 Damage", ""]  # unit not doubled
+    assert [u["cost"] for u in t["upgrades"]] == [1, 2, 5]

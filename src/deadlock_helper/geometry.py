@@ -180,3 +180,8 @@ def infer_lane_mapping(geom: MapGeometry, early_positions: dict[int, list[tuple[
     if len(set(mapping.values())) != len(mapping) or not mapping:
         return dict(DEFAULT_ASSIGNED_LANE)
     return {**DEFAULT_ASSIGNED_LANE, **mapping}
+
+
+# Zones collapsed for display ("lane or jungle?"): dead, base, own lane, other lane, jungle.
+ZONE_TO_DISPLAY = np.zeros(7, dtype=np.uint8)
+ZONE_TO_DISPLAY[[DEAD, BASE_OWN, BASE_ENEMY, LANE_OWN, LANE_OTHER, JUNGLE_OWN, JUNGLE_ENEMY]] = [0, 1, 1, 2, 3, 4, 4]

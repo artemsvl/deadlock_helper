@@ -67,9 +67,18 @@ def cmd_build(args: argparse.Namespace, paths: Paths) -> None:
 
 
 def cmd_match(args: argparse.Namespace, paths: Paths) -> None:
-    from .report import match_report
+    import polars as pl
 
-    print(match_report(paths, args.match_id, out_dir=args.out, plots=not args.no_plots, path_minutes=args.path_minutes))
+    from .assets import Assets
+    from .discover import leaderboard_lookup
+    from .extract import extract_match
+    from .geometry import MapGeometry
+    from .matchdata import format_match, load_or_fetch
+
+    assets = Assets.load(paths, with_minimap=False)
+    lb = leaderboard_lookup(pl.read_parquet(paths.leaderboard)) if paths.leaderboard.exists() else {}
+    tables = extract_match(load_or_fetch(paths, args.match_id), MapGeometry.from_asset(assets.map), assets, lb)
+    print(format_match(tables))
 
 
 def cmd_builds(args: argparse.Namespace, paths: Paths) -> None:
@@ -120,6 +129,18 @@ def cmd_validate(args: argparse.Namespace, paths: Paths) -> None:
         print(f"  team-fight winner takes the next structure (within 90 s): {f['winner_takes_next_structure']:.0%} "
               f"of {f['team_fights_followed_by_structure']} cases")
     print(f"\nSaved to {paths.root / 'validation.json'}")
+
+
+def cmd_schedule(args: argparse.Namespace, paths: Paths) -> None:
+    from . import schedule
+
+    project = Path(__file__).resolve().parents[2]
+    if args.action == "install":
+        print(schedule.install(paths, project, args.hour, args.minute))
+    elif args.action == "remove":
+        print(schedule.remove())
+    else:
+        print(schedule.status(paths))
 
 
 def cmd_serve(args: argparse.Namespace, paths: Paths) -> None:
@@ -191,11 +212,8 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--min-seed-players", type=int, default=4)
     p.set_defaults(func=cmd_refresh)
 
-    p = sub.add_parser("match", help="lane-vs-jungle report for one match")
+    p = sub.add_parser("match", help="laning and movement summary for one match (downloads it if needed)")
     p.add_argument("match_id", type=int)
-    p.add_argument("--out", type=Path, help="directory for PNGs (default data/reports)")
-    p.add_argument("--no-plots", action="store_true")
-    p.add_argument("--path-minutes", type=int, default=15, help="minutes shown on the position map (default 15)")
     p.set_defaults(func=cmd_match)
 
     p = sub.add_parser("serve", help="local web UI: match replays and hero analysis")
@@ -207,6 +225,12 @@ def main(argv: list[str] | None = None) -> None:
     p = sub.add_parser("validate", help="check zones, fights and path timing against each match's own ground truth")
     p.add_argument("--matches", type=int, default=300, help="most recent N built matches to check")
     p.set_defaults(func=cmd_validate)
+
+    p = sub.add_parser("schedule", help="daily refresh + peers as a background job (macOS launchd)")
+    p.add_argument("action", choices=["install", "remove", "status"], nargs="?", default="status")
+    p.add_argument("--hour", type=int, default=6)
+    p.add_argument("--minute", type=int, default=0)
+    p.set_defaults(func=cmd_schedule)
 
     p = sub.add_parser("status", help="show what has been collected")
     p.set_defaults(func=cmd_status)

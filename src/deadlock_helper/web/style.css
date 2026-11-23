@@ -718,3 +718,12 @@ h4.mini { font-family: var(--font-display); text-transform: uppercase; letter-sp
 .about-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 520px), 1fr)); gap: 1.2rem; margin-top: 1.6rem; }
 .sitefoot { max-width: 1280px; margin: 0 auto; padding: 1.4rem clamp(1rem, 4vw, 3rem) 2.2rem; display: flex; gap: 1.4rem; flex-wrap: wrap; font-size: var(--fs-xs); color: var(--bone-3); border-top: 1px solid var(--rule); position: relative; z-index: 1; }
 .sitefoot a { color: var(--bone-2); }
+/* phone: nav pills on one line, scrolling sideways if needed */
+.mainnav a { white-space: nowrap; }
+@media (max-width: 640px) {
+  .topbar { flex-wrap: wrap; gap: 0.6rem; }
+  .mainnav { width: 100%; overflow-x: auto; scrollbar-width: none; margin: 0 -0.3rem; }
+  .mainnav { gap: 0.1rem; }
+  .mainnav a { padding: 0.3rem 0.55rem; font-size: var(--fs-s); }
+  .plan-layout { padding: 0; }
+}

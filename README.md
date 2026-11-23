@@ -41,9 +41,14 @@ Or all of it in one go, limited to the latest major patch. It also sets the benc
 so older-patch games stop counting as benchmarks:
 
 ```sh
-uv run deadlock-helper refresh                     # e.g. daily from cron:
-# 0 6 * * *  cd /path/to/deadlock_helper && uv run deadlock-helper refresh >> data/refresh.log 2>&1
+uv run deadlock-helper refresh
+uv run deadlock-helper schedule install            # daily refresh + peers at 06:00 (macOS launchd)
+uv run deadlock-helper schedule status             # or: schedule remove
 ```
+
+`schedule install` adds a launchd job (`~/Library/LaunchAgents/com.deadlock-helper.refresh.plist`)
+that runs `refresh` then `peers` every morning, or when the Mac next wakes if it was asleep.
+Output goes to `data/refresh.log`. On other systems it prints a crontab line instead.
 
 ### Web UI
 
@@ -51,13 +56,22 @@ uv run deadlock-helper refresh                     # e.g. daily from cron:
 uv run deadlock-helper serve        # http://127.0.0.1:8765, opens a browser tab (--no-browser to skip)
 ```
 
-- **My games** (home): your recent games and what keeps coming back across them.
+- **My games** (home): your recent games and what keeps coming back across them, in tabs.
   - **Recurring gaps:** measures below leaderboard players in most of your games, one per family.
     Each shows your usual value, players at your level (after `peers`), top players, and
     your usual rank inside your own lobbies.
   - **Habits:** how you die (alone, outnumbered, enemy half) and items you keep skipping.
   - **Training plan:** three habits to practise, written by Claude from those patterns (optional).
+  - **Progress:** each measure across your games (souls at 10:00, last hits, hero damage, structures,
+    time dead, team fights, and more), with a 5-game running median next to top players and your level.
+  - **Games:** the list, each with a review and a replay.
   - Filter by hero. `#/player/<account>` opens anyone else's games.
+- **Plan a game:** pick your hero and the enemy team during hero select or the loading screen.
+  - Your win rate against each enemy, and how often you win the lane against them.
+  - The playstyle and published builds that did best against that lineup.
+  - Items players buy more often against those heroes, flagged when you usually skip them.
+  - Numbers to aim for (souls at 10:00, when to leave lane, item timings), next to your usual ones.
+  - Reminders from your own games on that hero.
 - **Review** (open from a game), in tabs:
   - **Summary:** written review, biggest gaps vs top players, your rank in that lobby.
   - **Fights:** every team fight, with what you were doing (fought / died first / dead / not there) and the result.
@@ -75,6 +89,8 @@ uv run deadlock-helper serve        # http://127.0.0.1:8765, opens a browser tab
     Each style shows its core build by phase, ability order, game plan in numbers, the
     in-game builds its players picked, and example replays.
   - **Builds:** the published in-game builds players actually used, with games and win rate.
+  - **Lanes:** for each hero met in lane, how often the lane is won (more souls than the lane
+    opponents at 10:00), early items bought more in that matchup, and how won lanes differed.
     Each build page has the author's plan section by section, author notes, how many of
     its players bought each item, what they add, and replays.
   - a movement curve: share of each minute in own lane, other lanes, jungle, base or dead;
@@ -89,7 +105,7 @@ asset bucket, so it needs an internet connection.
 One match in the terminal, without the pipeline (it downloads the match if needed):
 
 ```sh
-uv run deadlock-helper match 136836838             # text table + data/reports/<id>_{timeline,paths}.png
+uv run deadlock-helper match 136836838             # laning and movement table per player
 ```
 
 Measured costs: discovering Oceania only (67 seed accounts) took 7 s. Each match history is
@@ -172,6 +188,17 @@ Zones (`geometry.ZONES`): `dead, base_own, base_enemy, lane_own, lane_other, jun
   clustering on column-shuffled data, so random noise doesn't produce fake variants.
 - **Playstyle win rates are descriptive.** A style's players may simply be better, so the
   win rate says nothing about whether the style itself wins.
+- **Ranges and shrinkage:** win rates show a 95% Wilson range. Lineup and lane numbers are pulled
+  toward the hero's overall rate (20 games' weight; a style's overall rate toward the hero's with
+  60), so a handful of games can't top a list.
+- **Accuracy checks:** `deadlock-helper validate` (also the *About the data* page) compares our
+  estimates with what each match records directly. On 300 recent matches:
+  - Path timing: our position at each death is a median 268 units from the death feed's
+    position (1,407 if our clock were 10 s off).
+  - Zones: 99.5% of players with 800+ neutral souls by 10:00 are ones we placed in the jungle;
+    median neutral souls rise from 138 (under 30 s in the jungle) to 844 (3+ minutes).
+  - Fights: 99.2% of killers in a detected fight are heroes we counted in it; the team-fight
+    winner takes the next structure within 90 s 71% of the time.
 
 Data: [deadlock-api.com](https://deadlock-api.com), a community project. Please keep request
 rates polite.

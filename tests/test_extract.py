@@ -12,7 +12,8 @@ from deadlock_helper.extract import (
     extract_match,
 )
 from deadlock_helper.geometry import ZONES
-from deadlock_helper.report import first_sustained, player_summary
+from deadlock_helper.features import first_sustained
+from deadlock_helper.matchdata import format_match
 
 
 def test_table_schemas(tables):
@@ -77,9 +78,8 @@ def test_first_sustained():
     assert first_sustained(mask, 5, 2) == 5
 
 
-def test_player_summary(tables):
-    s = player_summary(tables)
-    assert s.height == 12
-    shares = s.select("0-10m_lane", "0-10m_other", "0-10m_jungle", "0-10m_base").to_numpy()
-    assert np.allclose(shares.sum(axis=1), 1.0)
-    assert s["jungle_souls_end"].is_between(0, 1).all()
+def test_format_match(tables):
+    text = format_match(tables)
+    heroes = tables["players"]["hero_name"].to_list()
+    assert all((h or "?")[:13] in text for h in heroes)  # the fixture was extracted without hero names
+    assert text.count("Team ") == 2 and "#/match/" in text

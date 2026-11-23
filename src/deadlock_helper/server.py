@@ -22,8 +22,8 @@ from .assets import Assets, ensure_ui_assets
 from .config import Paths, my_account_id
 from .discover import leaderboard_lookup
 from .extract import extract_match
-from .geometry import MapGeometry
-from .report import ZONE_TO_DISPLAY, load_or_fetch
+from .geometry import ZONE_TO_DISPLAY, MapGeometry
+from .matchdata import load_or_fetch
 from .review import build_review
 
 WEB_DIR = Path(__file__).parent / "web"

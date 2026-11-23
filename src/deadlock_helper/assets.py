@@ -15,6 +15,7 @@ ASSET_ENDPOINTS = {
     "heroes": "/v1/assets/heroes",
     "items": "/v1/assets/items",
     "map": "/v1/assets/map",
+    "ranks": "/v1/assets/ranks",
 }
 MAX_AGE_S = 7 * 86400
 
@@ -101,7 +102,8 @@ UI_IMAGES = ["main_menu/background_nyc_cityscape_bw.png", "main_menu/graphic_cit
              "main_menu/slate_texture.png", "main_menu/text_speckle_mask_main.png", "main_menu/pick_screen/temp/linebreak.png",
              "main_menu/hero_release_vote/text_backer_box_small.png", "main_menu/hero_release_vote/text_backer_box.png",
              "main_menu/recommend_bg.png", "main_menu/hideout/play_sigil_backer.svg",
-             "shop/catalog/catalog_shop_generic_bg.png", "shop/catalog/catalog_shop_builds_bg.png"] + [
+             "shop/catalog/catalog_shop_generic_bg.png", "shop/catalog/catalog_shop_builds_bg.png",
+             "npcs/tier_1_boss.png", "npcs/tier_2_boss.png", "npcs/tier_3_boss.png", "npcs/patron.png", "hud/kill_death_icon.png"] + [
     f"shop/catalog/catalog_tooltip_{part}_{cat}.png" for part in ("header", "bg") for cat in ("weapon", "vitality", "spirit")
 ] + [
     f"shop/catalog/cards/card_backer_{cat}_t{t}.png" for cat in ("weapon", "vitality", "spirit") for t in (1, 2, 3, 4)

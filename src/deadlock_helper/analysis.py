@@ -91,6 +91,8 @@ class Dataset:
             self.zone_minutes = pl.DataFrame()
             self.features = pl.DataFrame()
             self.peer_features = pl.DataFrame()
+            self._tier_cache = {}
+            self._level_cache = {}
             return
         p = self.paths
         self.matches = scan(p, "matches").collect()
@@ -124,6 +126,8 @@ class Dataset:
         else:
             self.features = pl.DataFrame()
         self.peer_features = self._load_peer_features()
+        self._tier_cache = {}
+        self._level_cache = {}
 
     def _player_features(self) -> pl.DataFrame:
         zm = self.zone_minutes
@@ -672,3 +676,39 @@ class Dataset:
                 "compare": [{"key": c, "won": won[c].median(), "lost": lost[c].median()} for c in cols],
             }
         return out
+
+    # ------------------------------------------------------------------ benchmarks by rank tier
+    def tier_reference(self, hero_id: int, tier: int, min_games: int = 25) -> tuple[pl.DataFrame, str]:
+        """Games of players at this rank tier (their own rank in ranked matches) on this hero, any
+        built match since the benchmark window; all heroes at that tier when the hero has too few."""
+        key = ("tier", hero_id, tier)
+        if key not in self._tier_cache:
+            self._tier_cache[key] = self._load_tier(hero_id, tier, min_games)
+        return self._tier_cache[key]
+
+    def _load_tier(self, hero_id: int, tier: int, min_games: int) -> tuple[pl.DataFrame, str]:
+        try:
+            ranked = (scan(self.paths, "players")
+                      .filter(pl.col("rank").is_not_null() & ((pl.col("rank") // 10) == tier) & pl.col("abandon_match_time_s").is_null())
+                      .select("match_id", "player_slot", "hero_id").collect())
+        except pl.exceptions.ColumnNotFoundError:
+            return pl.DataFrame(), ""
+        window = benchmark_since(self.paths)
+        if window is not None:
+            recent = self.matches.filter(pl.col("start_time") >= window).select("match_id")
+            ranked = ranked.join(recent, on="match_id")
+        hero_rows = ranked.filter(pl.col("hero_id") == hero_id)
+        rows, scope = (hero_rows, "on this hero") if hero_rows.height >= min_games else (ranked, "on all heroes")
+        if rows.height < min_games:
+            return pl.DataFrame(), ""
+        feats = scan(self.paths, "player_features").join(rows.lazy().select("match_id", "player_slot"), on=["match_id", "player_slot"]).collect()
+        return feats, scope
+
+    def level_tier(self, account_id: int) -> int | None:
+        """Estimated rank tier of an account: the typical rank of the players it gets matched with."""
+        if account_id not in self._level_cache:
+            from .ladder import estimate_level
+
+            lv = estimate_level(self.paths, account_id)
+            self._level_cache[account_id] = lv["tier"] if lv else None
+        return self._level_cache[account_id]

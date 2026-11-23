@@ -28,7 +28,7 @@ from .review import build_review
 from .tooltips import item_tooltip
 
 WEB_DIR = Path(__file__).parent / "web"
-REVIEW_FORMAT = 5  # bump when review/playstyle logic changes so cached reviews are rebuilt
+REVIEW_FORMAT = 7  # bump when review/playstyle logic changes so cached reviews are rebuilt
 
 
 def _json(obj: Any) -> Response:
@@ -64,9 +64,16 @@ def build_meta(paths: Paths, geom: MapGeometry) -> dict[str, Any]:
         for i in raw_items
         if i.get("type") == "upgrade"
     }
+    ranks_file = paths.assets / "ranks.json"
+    if not ranks_file.exists():
+        from .assets import _cached_json
+        _cached_json(paths, "ranks", False)
+    ranks = [{"tier": r["tier"], "name": r["name"], "image": (r.get("images") or {}).get("large_webp") or (r.get("images") or {}).get("large")}
+             for r in json.loads(ranks_file.read_text())]
     return {
         "heroes": heroes,
         "items": items,
+        "ranks": ranks,
         "zones": list(DISPLAY_ZONES),
         "map": {
             "radius": geom.radius,
@@ -115,6 +122,10 @@ def replay_payload(tables: dict[str, pl.DataFrame]) -> dict[str, Any]:
         "items": items,
         "souls": souls,
         "deaths": deaths,
+        "objectives": [
+            [r["destroyed_s"], r["team"], r["objective"], r["lane"]]
+            for r in tables["objectives"].filter(pl.col("destroyed_s").is_not_null()).sort("destroyed_s").iter_rows(named=True)
+        ],
         "fights": [
             [r["start_s"], r["end_s"], r["winner"]]
             for r in tables["fights"].filter(pl.col("team_fight")).iter_rows(named=True)
@@ -143,7 +154,10 @@ def create_app(paths: Paths) -> FastAPI:
         tables = extract_match(doc, geom, assets, leaderboard())
         if tables["positions"].is_empty():
             raise HTTPException(404, f"match {match_id} has no position data")
-        return json.dumps(replay_payload(tables), default=str, separators=(",", ":"))
+        payload = replay_payload(tables)
+        payload["midboss"] = [[m.get("destroyed_time_s"), m.get("team_killed"), m.get("team_claimed")]
+                              for m in doc["match_info"].get("mid_boss") or [] if m.get("destroyed_time_s")]
+        return json.dumps(payload, default=str, separators=(",", ":"))
 
     @app.get("/api/meta")
     def get_meta() -> Response:
@@ -234,6 +248,54 @@ def create_app(paths: Paths) -> FastAPI:
             result = json.loads(f.read_text())
         dataset.refresh()
         return _json({**result, "dataset": dataset.summary()})
+
+    @app.get("/api/ladder")
+    def get_ladder(hero_id: int | None = None, account: int | None = None) -> Response:
+        """Each measure's distribution at every rank tier (deadlock-api), your value, and your estimated level."""
+        from .analysis import benchmark_since
+        from .ladder import estimate_level, ladder_view
+
+        acc = account if account is not None else my_account_id()
+        view = ladder_view(paths, acc, hero_id, benchmark_since(paths))
+        view["level"] = estimate_level(paths, acc) if acc is not None else None
+        return _json(view)
+
+    @app.get("/api/hero-pool")
+    def get_hero_pool(account: int | None = None, tier: int | None = None) -> Response:
+        """Your heroes against players one tier above your level (deadlock-api percentiles)."""
+        from .analysis import benchmark_since
+        from .ladder import estimate_level, hero_pool
+
+        acc = account if account is not None else my_account_id()
+        if acc is None:
+            raise HTTPException(400, "no account: set DEADLOCK_ACCOUNT_ID or pass ?account=")
+        level = estimate_level(paths, acc)
+        target = tier if tier is not None else min(11, (level["tier"] + 1) if level else 7)
+        return _json({"tier": target, "level": level, "heroes": hero_pool(paths, acc, target, benchmark_since(paths))})
+
+    @app.get("/api/heatmap")
+    def get_heatmap(phase: str = "early", hero_id: int | None = None, account: int | None = None) -> Response:
+        """Where you spent a phase of the game and where you died, next to players one tier up."""
+        from .heatmap import PHASES, heat, your_rows
+
+        if phase not in PHASES:
+            raise HTTPException(400, f"phase must be one of {list(PHASES)}")
+        acc = account if account is not None else my_account_id()
+        if acc is None:
+            raise HTTPException(400, "no account: set DEADLOCK_ACCOUNT_ID or pass ?account=")
+        dataset.refresh()
+        mine = heat(paths, your_rows(paths, acc, hero_id), phase, geom.radius)
+        level = dataset.level_tier(acc)
+        label, rows = None, pl.DataFrame()
+        if level is not None and level < 11:
+            ref, scope = dataset.tier_reference(hero_id if hero_id is not None else -1, level + 1)
+            if not ref.is_empty():
+                rows, label = ref.select("match_id", "player_slot"), {"tier": level + 1, "scope": scope}
+        if rows.is_empty() and hero_id is not None:
+            ref = dataset.hero_features(hero_id, top_only=True)
+            rows, label = ref.select("match_id", "player_slot"), {"tier": None, "scope": "leaderboard players"}
+        them = heat(paths, rows.head(400), phase, geom.radius) if not rows.is_empty() else None
+        return _json({"phase": phase, "you": mine, "them": them, "them_label": label, "radius": geom.radius})
 
     @app.get("/api/plan")
     def get_plan(hero: int, vs: str = "", account: int | None = None) -> Response:

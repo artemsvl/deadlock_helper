@@ -1,4 +1,5 @@
 // Match review: your game vs leaderboard players on the same hero and playstyle.
+import { economyWindow } from "./economy.js";
 import { postGame } from "./postgame.js";
 import { api, claudeBlock, clock, dateTime, fmtValue, getMeta, h, heroBanner, itemIcon, ordinal, pbar, pct, souls, soulsTag, stamp, tabs } from "../ui.js";
 
@@ -40,13 +41,15 @@ function olderNote(r, meta) {
 }
 
 function summaryPane(r, meta, matchId, accountId) {
+  const tierName = r.next_tier ? (meta.ranks ?? []).find((x) => x.tier === r.next_tier.tier)?.name : null;
   const byKey = Object.fromEntries(r.comparisons.map((c) => [c.key, c]));
   const gaps = r.improve.slice(0, 4).map((k) => byKey[k]);
   const style = r.style;
   const context = style ? h("p", { class: "lede", style: { marginBottom: "1.25rem" } },
     "Played closest to the ", h("strong", {}, style.name), ` style (${pct(style.share)} of top players' ${r.player.hero} games). `,
     `Compared with ${r.reference.games} games by ${r.reference.label}`,
-    r.peers ? ` and ${r.peers.games} games by ${r.peers.label}.` : ".") : null;
+    r.peers ? ` and ${r.peers.games} games by ${r.peers.label}` : "",
+    tierName ? `, plus ${r.next_tier.games} games by ${tierName} players ${r.next_tier.scope} (one tier above the players you're matched with).` : ".") : null;
 
   const written = claudeBlock({
     text: r.coach_text, available: r.coach_available, url: `/api/review/${matchId}/${accountId}/coach`, matchId,
@@ -61,6 +64,7 @@ function summaryPane(r, meta, matchId, accountId) {
       h("div", { class: "top" }, h("span", { class: "label" }, c.label),
         h("span", { class: "vals" }, "you ", h("b", {}, fmtValue(c.value, c.unit)),
           c.peer_median != null ? ["   your level ", fmtValue(c.peer_median, c.unit)] : null,
+          c.tier_median != null && tierName ? [`   ${tierName} `, fmtValue(c.tier_median, c.unit)] : null,
           "   top ", fmtValue(c.median, c.unit))),
       pbar(c)))) : h("p", { class: "muted" }, "Nothing clearly below the benchmark."),
     h("p", { class: "small muted", style: { marginTop: "0.9rem" } }, "Dot: where your game lands among top players' games. Grey band: their middle half. \"Your level\" is the median of recent games by players you get matched with."));
@@ -72,7 +76,10 @@ function summaryPane(r, meta, matchId, accountId) {
     r.lobby.lane_opponents?.length ? h("p", { class: "small muted", style: { marginTop: "0.8rem" } },
       `Lane opponents at 10:00: ${r.lobby.lane_opponents.map((o) => `${o.hero} ${souls(o.nw_10)}`).join(", ")}; you ${souls(byKey.nw_10?.value)}.`) : null) : null;
 
-  return h("div", {}, olderNote(r, meta), postGame(meta, matchId, r.player.slot), context, h("div", { class: "split" }, written, h("div", {}, gapList, lobby)));
+  const econ = economyWindow(r.economy, { tierName, title: "Your souls at 10:00, by source",
+    note: "Trooper souls come in two parts: the last hit, then an orb you have to shoot before the enemy denies it." });
+  return h("div", {}, olderNote(r, meta), postGame(meta, matchId, r.player.slot), context,
+    h("div", { class: "split" }, written, h("div", {}, gapList, lobby)), econ ? h("div", { style: { marginTop: "1.6rem" } }, econ) : null);
 }
 
 const FIGHT_STATUS = {

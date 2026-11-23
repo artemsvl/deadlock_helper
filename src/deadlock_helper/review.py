@@ -129,6 +129,18 @@ def build_review(
         for c, m in zip(comparisons, METRICS):
             pc = compare(feats.get(m.key), peer_ref[m.key] if m.key in peer_ref.columns else pl.Series([]), m)
             c.update(peer_median=pc.get("median"), peer_percentile=pc.get("percentile"), peer_verdict=pc.get("verdict"))
+    # next rank tier up from the typical rank of the players this account gets matched with
+    tier_info = None
+    tier_ref = None
+    level = dataset.level_tier(account_id)
+    if level is not None and level < 11:
+        tier_ref, scope = dataset.tier_reference(hero_id, level + 1)
+        if not tier_ref.is_empty():
+            tier_ref = _with_derived(tier_ref)
+            for c, m in zip(comparisons, METRICS):
+                tc = compare(feats.get(m.key), tier_ref[m.key] if m.key in tier_ref.columns else pl.Series([]), m)
+                c.update(tier_median=tc.get("median"), tier_percentile=tc.get("percentile"), tier_verdict=tc.get("verdict"))
+            tier_info = {"tier": level + 1, "level": level, "games": tier_ref.height, "scope": scope}
     improve = sorted((c for c in comparisons if c["verdict"] == "improve"), key=lambda c: -c["severity"])
     strengths = sorted((c for c in comparisons if c["verdict"] == "strength"), key=lambda c: -c["severity"])
 
@@ -140,6 +152,8 @@ def build_review(
                    "assists": me["assists"], "net_worth": me["net_worth"]},
         "reference": {"label": ref_label, "games": ref.height},
         "peers": {"label": peer_label, "games": peer_ref.height} if not peer_ref.is_empty() else None,
+        "next_tier": tier_info,
+        "economy": economy(feats, ref, peer_ref, tier_ref),
         "style": _style_summary(style, hs, assets) if style else None,
         "comparisons": comparisons,
         "improve": [c["key"] for c in improve],
@@ -297,3 +311,41 @@ def _damage_taken(feats, my_items, assets, ref) -> dict[str, Any]:
         "spirit_resist_items": spirit_items,
         "killed_by_bullet_share": feats.get("bullet_share_lethal"),
     }
+
+
+# ---------------------------------------------------------------- where the souls at 10:00 came from
+ECONOMY_GROUPS = {
+    "lasthits": ("eco_lasthits",),
+    "orbs": ("eco_orbs",),
+    "jungle": ("eco_jungle",),
+    "heroes": ("eco_kills", "eco_assists"),
+    "objectives": ("eco_objectives", "eco_breakables"),
+    "other": ("eco_denies", "eco_other"),
+}
+
+
+def _economy_row(row: dict[str, Any]) -> dict[str, float] | None:
+    if row.get("eco_lasthits") is None:
+        return None
+    return {g: float(sum(row.get(c) or 0 for c in cols)) for g, cols in ECONOMY_GROUPS.items()} | {
+        "orb_share": row.get("eco_orb_share"), "missed": row.get("eco_missed_troopers"), "lost": row.get("eco_lost")}
+
+
+def _economy_median(frame: pl.DataFrame) -> dict[str, float] | None:
+    if frame is None or frame.is_empty() or "eco_lasthits" not in frame.columns:
+        return None
+    f = frame.filter(pl.col("eco_lasthits").is_not_null())
+    if f.height < 10:
+        return None
+    out = {g: float(f.select(pl.sum_horizontal([pl.col(c).fill_null(0) for c in cols]).median()).item()) for g, cols in ECONOMY_GROUPS.items()}
+    for k, col in (("orb_share", "eco_orb_share"), ("missed", "eco_missed_troopers"), ("lost", "eco_lost")):
+        out[k] = float(f[col].drop_nulls().median()) if f[col].drop_nulls().len() else None
+    out["games"] = f.height
+    return out
+
+
+def economy(feats: dict[str, Any], ref: pl.DataFrame, peer_ref: pl.DataFrame | None, tier_ref: pl.DataFrame | None) -> dict[str, Any] | None:
+    you = _economy_row(feats)
+    if you is None:
+        return None
+    return {"you": you, "top": _economy_median(ref), "level": _economy_median(peer_ref), "tier": _economy_median(tier_ref)}

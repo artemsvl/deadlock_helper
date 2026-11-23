@@ -53,7 +53,8 @@ def save_review(paths: Paths, match_id: int, account_id: int, version: str, revi
 def summarize(reviews: list[dict[str, Any]]) -> dict[str, Any]:
     """Aggregate per-match reviews (newest first) into recurring gaps, strengths and trends."""
     n = len(reviews)
-    out: dict[str, Any] = {"games": n, "enough": n >= MIN_GAMES}
+    out: dict[str, Any] = {"economy": _economy_summary(reviews), "games": n, "enough": n >= MIN_GAMES,
+                           "next_tier": next((r.get("next_tier") for r in reviews if r.get("next_tier")), None)}
     if not n:
         return out
     out["heroes"] = Counter(r["player"]["hero"] for r in reviews).most_common()
@@ -66,7 +67,7 @@ def summarize(reviews: list[dict[str, Any]]) -> dict[str, Any]:
                 good = c["percentile"] if c["direction"] > 0 else 1 - c["percentile"]
                 per_metric[c["key"]].append({"match_id": r["match"]["match_id"], "value": c["value"], "median": c["median"],
                                              "good": good, "verdict": c["verdict"], "peer_median": c.get("peer_median"),
-                                             "peer_verdict": c.get("peer_verdict")})
+                                             "peer_verdict": c.get("peer_verdict"), "tier_median": c.get("tier_median")})
     metrics = []
     for key, games in per_metric.items():
         m = METRIC_BY_KEY[key]
@@ -83,6 +84,7 @@ def summarize(reviews: list[dict[str, Any]]) -> dict[str, Any]:
             "benchmark": float(np.median([g["median"] for g in games])),
             "peer_benchmark": (float(np.median(pm)) if (pm := [g["peer_median"] for g in games if g.get("peer_median") is not None]) else None),
             "peer_flagged": sum(g.get("peer_verdict") == "improve" for g in games),
+            "tier_benchmark": (float(np.median(tm)) if (tm := [g["tier_median"] for g in games if g.get("tier_median") is not None]) else None),
             "mean_good": float(np.mean(goods)),
             "trend": trend,  # > 0: recent games better than earlier ones
             "per_game": games,
@@ -147,4 +149,20 @@ def summarize(reviews: list[dict[str, Any]]) -> dict[str, Any]:
          "gaps": len(r["improve"])}
         for r in reviews
     ]
+    return out
+
+
+def _economy_summary(reviews: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Medians across games of where the souls at 10:00 came from, for you and each benchmark."""
+    rows = [r["economy"] for r in reviews if r.get("economy")]
+    if len(rows) < 3:
+        return None
+    out: dict[str, Any] = {"games": len(rows)}
+    for who in ("you", "top", "level", "tier"):
+        vals = [r[who] for r in rows if r.get(who)]
+        if not vals:
+            out[who] = None
+            continue
+        keys = [k for k in vals[0] if k != "games"]
+        out[who] = {k: (float(np.median(v)) if (v := [x[k] for x in vals if x.get(k) is not None]) else None) for k in keys}
     return out

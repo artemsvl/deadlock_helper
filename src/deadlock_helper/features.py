@@ -26,6 +26,46 @@ GOLD_SOURCE_GROUP = {
 }
 INCOME_GROUPS = ("lane", "jungle", "heroes", "objectives", "crates", "other")
 
+# Where the souls at 10:00 came from: (feature, stat fields or gold source ids summed).
+ECONOMY_PARTS = {
+    "eco_lasthits": ("gold_lane_creep",),          # trooper souls from last hits
+    "eco_orbs": ("gold_lane_creep_orbs",),         # trooper orbs secured
+    "eco_jungle": ("gold_neutral_creep", "gold_neutral_creep_orbs"),
+    "eco_kills": ("gold_player", "gold_player_orbs"),
+    "eco_assists": (6,),
+    "eco_objectives": ("gold_boss", "gold_boss_orb"),
+    "eco_breakables": ("gold_treasure", 12),
+    "eco_denies": ("gold_denied",),
+    "eco_other": (8, 9, 10, 11, 13),
+}
+
+
+def early_economy(snaps: list[dict[str, Any]], t: float, duration: float) -> dict[str, Any]:
+    """Souls by source at time t (linear between the ~3-minute stat snapshots), the share of
+    trooper souls that came from secured orbs, troopers missed and souls lost on death."""
+    out: dict[str, Any] = dict.fromkeys([*ECONOMY_PARTS, "eco_orb_share", "eco_missed_troopers", "eco_lost"], None)
+    if not snaps or t > duration:
+        return out
+    times = np.array([0.0] + [s.get("time_stamp_s") or 0 for s in snaps])
+
+    def value(s: dict[str, Any], key: str | int) -> float:
+        if isinstance(key, int):
+            return float(sum((g.get("gold") or 0) + (g.get("gold_orbs") or 0) for g in s.get("gold_sources") or [] if g.get("source") == key))
+        return float(s.get(key) or 0)
+
+    def at(keys: tuple[str | int, ...]) -> float:
+        vals = np.array([0.0] + [sum(value(s, k) for k in keys) for s in snaps])
+        return float(np.interp(t, times, vals))
+
+    for name, keys in ECONOMY_PARTS.items():
+        out[name] = at(keys)
+    trooper = out["eco_lasthits"] + out["eco_orbs"]
+    out["eco_orb_share"] = out["eco_orbs"] / trooper if trooper else None
+    out["eco_missed_troopers"] = at(("possible_creeps",)) - at(("creep_kills",))
+    out["eco_lost"] = at(("gold_death_loss",))
+    return out
+
+
 # ECitadelTeamObjective -> (structure, tier for map position lookup, lane index)
 OBJECTIVES: dict[int, tuple[str, int | None, int | None]] = {
     0: ("core", None, None),
@@ -209,6 +249,7 @@ def player_features(
         else:
             r["lane_nw_diff_10"] = None
         r["souls_lost_on_death"] = final.get("gold_death_loss") or 0
+        r.update(early_economy(snaps.get(slot) or [], 600, duration))
         r["nw_vs_team_end"] = (p.get("net_worth") or 0) / max(team_avg_nw(team, duration), 1)
 
         # deaths
@@ -389,6 +430,8 @@ FEATURE_SCHEMA: dict[str, Any] = {
     "nw_5": _F, "nw_10": _F, "nw_15": _F, "nw_20": _F, "souls_per_min": _F,
     **{f"income_{g}": _F for g in INCOME_GROUPS},
     "jungle_souls_10": _F, "last_hit_rate_10": _F, "denies_10": pl.Int32, "lane_nw_diff_10": _F,
+    **{k: _F for k in ("eco_lasthits", "eco_orbs", "eco_jungle", "eco_kills", "eco_assists", "eco_objectives",
+                       "eco_breakables", "eco_denies", "eco_other", "eco_orb_share", "eco_missed_troopers", "eco_lost")},
     "souls_lost_on_death": pl.Int64, "nw_vs_team_end": _F,
     "deaths": pl.Int32, "deaths_0_10": pl.Int32, "deaths_10_20": pl.Int32, "deaths_20_plus": pl.Int32,
     "time_dead_s": pl.Int32, "deaths_isolated": pl.Int32, "deaths_outnumbered": pl.Int32,

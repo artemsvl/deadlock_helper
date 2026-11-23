@@ -131,6 +131,26 @@ def cmd_validate(args: argparse.Namespace, paths: Paths) -> None:
     print(f"\nSaved to {paths.root / 'validation.json'}")
 
 
+def cmd_tiers(args: argparse.Namespace, paths: Paths) -> None:
+    from .analysis import benchmark_since
+    from .config import my_account_id
+    from .ladder import estimate_level
+    from .tiers import discover_tiers
+
+    if args.tiers:
+        lo, _, hi = args.tiers.partition("-")
+        tiers = list(range(int(lo), int(hi or lo) + 1))
+    else:
+        acc = my_account_id()
+        level = estimate_level(paths, acc) if acc is not None else None
+        if level is None:
+            raise SystemExit("Pass --tiers (e.g. 7-8), or run `deadlock-helper peers` first so your level can be estimated.")
+        tiers = [t for t in (level["tier"] + 1, level["tier"] + 2) if t <= 11]
+        print(f"Players in your games are typically tier {level['tier']}; collecting tiers {tiers}")
+    r = asyncio.run(discover_tiers(paths, tiers, args.per_tier, benchmark_since(paths)))
+    print(f"Done: {r['downloaded']} downloaded, {r['failed']} failed; per tier {r['tiers']}")
+
+
 def cmd_schedule(args: argparse.Namespace, paths: Paths) -> None:
     from . import schedule
 
@@ -225,6 +245,11 @@ def main(argv: list[str] | None = None) -> None:
     p = sub.add_parser("validate", help="check zones, fights and path timing against each match's own ground truth")
     p.add_argument("--matches", type=int, default=300, help="most recent N built matches to check")
     p.set_defaults(func=cmd_validate)
+
+    p = sub.add_parser("tiers", help="download recent ranked matches at given rank tiers (default: one and two tiers above your level)")
+    p.add_argument("--tiers", help="tier or range, e.g. 7 or 7-8 (1 Initiate ... 11 Eternus)")
+    p.add_argument("--per-tier", type=int, default=300)
+    p.set_defaults(func=cmd_tiers)
 
     p = sub.add_parser("schedule", help="daily refresh + peers as a background job (macOS launchd)")
     p.add_argument("action", choices=["install", "remove", "status"], nargs="?", default="status")

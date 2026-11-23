@@ -136,6 +136,26 @@ export async function renderReplay(view, matchId, params = new URLSearchParams()
       "data-tip": `Team fight ${clock(a)}–${clock(b)}${winner != null ? `, won by ${TEAM_NAMES[winner]}` : ", even"}`,
       onclick: () => setTime(Math.max(0, a - 5)),
     })));
+  // events: kills (tick in the killer's team colour) and objectives (game portraits, ringed in
+  // the colour of the team that took them)
+  const killer = (k, victim) => players.find((pp) => pp.player_slot === k)?.team ?? (1 - (players.find((pp) => pp.player_slot === victim)?.team ?? 0));
+  const killBar = h("div", { class: "tl-events", "aria-label": "Kills" },
+    (data.deaths ?? []).map(([t, victim, k]) => {
+      const vp = players.find((pp) => pp.player_slot === victim);
+      return h("span", { class: `tl-kill team-${killer(k, victim)}`, style: { left: `${(t / dur) * 100}%` },
+        "data-tip": `${clock(t)} ${vp ? heroName(meta, vp.hero_id) : "A hero"} died`, onclick: () => setTime(Math.max(0, t - 8)) });
+    }));
+  const OBJ = { guardian: ["tier_1_boss", "Guardian"], base_guardian: ["tier_1_boss", "Base Guardian"], walker: ["tier_2_boss", "Walker"],
+    shrine: ["patron", "Shrine"], patron: ["patron", "Patron"], core: ["patron", "Patron"] };
+  const objBar = h("div", { class: "tl-events objs", "aria-label": "Objectives" },
+    (data.objectives ?? []).filter(([, , kind]) => OBJ[kind]).map(([t, owner, kind, lane]) => h("span", {
+      class: `tl-obj team-${1 - owner}`, style: { left: `${(t / dur) * 100}%`, backgroundImage: `url("/assets/ui/npcs__${OBJ[kind][0]}.png")` },
+      "data-tip": `${clock(t)} ${TEAM_NAMES[1 - owner]} destroyed ${TEAM_NAMES[owner]}'s ${OBJ[kind][1]}${lane ? ` (${lane} lane)` : ""}`,
+      onclick: () => setTime(Math.max(0, t - 20)) })),
+    (data.midboss ?? []).map(([t, , claimed]) => h("span", {
+      class: `tl-obj boss team-${claimed ?? "x"}`, style: { left: `${(t / dur) * 100}%`, backgroundImage: 'url("/assets/ui/npcs__tier_3_boss.png")' },
+      "data-tip": `${clock(t)} Mid-boss${claimed != null ? `, Rejuvenator to ${TEAM_NAMES[claimed]}` : ""}`,
+      onclick: () => setTime(Math.max(0, t - 20)) })));
   const axis = h("div", { class: "tl-axis" });
   for (let min = 0; min * 60 <= dur; min += 5) {
     axis.append(h("span", { style: { left: `${((min * 60) / dur) * 100}%` } }, `${min}`));
@@ -144,7 +164,10 @@ export async function renderReplay(view, matchId, params = new URLSearchParams()
     h("div", { class: "timeline-head" },
       h("h2", {}, "Where each player was"),
       h("div", { class: "legend" }, data.zones.map((z, i) => h("span", {}, swatch(colors.zones[i]), z)))),
-    h("div", { class: "tl-grid" }, h("span", { class: "tl-fight-label" }, "Team fights"), fightBar, labels, h("div", {}, tlWrap, axis)),
+    h("div", { class: "tl-grid" },
+      h("span", { class: "tl-fight-label" }, "Objectives"), objBar,
+      h("span", { class: "tl-fight-label" }, "Kills"), killBar,
+      h("span", { class: "tl-fight-label" }, "Team fights"), fightBar, labels, h("div", {}, tlWrap, axis)),
     h("p", { class: "keys", style: { marginTop: "0.3rem" } }, "Game minute. Click or drag to jump to a moment."));
 
   const layout = h("div", { class: "replay" },

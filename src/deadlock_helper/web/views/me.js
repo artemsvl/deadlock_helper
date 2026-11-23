@@ -1,8 +1,11 @@
 // Home: your recent games, what keeps happening across them, and a training plan.
 import { api, claudeBlock, clock, fmtValue, getMeta, h, heroName, heroVars, nameArt, ordinal, pct, soulsTag, stamp, tabs } from "../ui.js";
+import { economyWindow } from "./economy.js";
+import { renderHeatmap } from "./heatmap.js";
+import { renderLadder } from "./ladder.js";
 import { renderProgress } from "./progress.js";
 
-const HOME_TABS = [["overview", "What keeps happening"], ["progress", "Progress"], ["games", "Games"]];
+const HOME_TABS = [["overview", "What keeps happening"], ["rank", "By rank"], ["map", "Map"], ["progress", "Progress"], ["games", "Games"]];
 
 const fmtDate = (unix) =>
   new Date(unix * 1000).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
@@ -73,6 +76,18 @@ export async function renderMe(view, accountId, params) {
     view.replaceChildren(banner, tabBar, gamesSection);
     return null;
   }
+  if (tab === "map") {
+    const mapSlot = h("section", { class: "section", style: { marginTop: 0 } });
+    view.replaceChildren(banner, tabBar, mapSlot);
+    renderHeatmap(mapSlot, meta, account, heroFilter, params);
+    return null;
+  }
+  if (tab === "rank") {
+    const ladderSlot = h("section", { class: "section", style: { marginTop: 0 } });
+    view.replaceChildren(banner, tabBar, ladderSlot);
+    renderLadder(ladderSlot, meta, account, heroFilter);
+    return null;
+  }
   if (tab === "progress") {
     const progressSlot = h("section", { class: "section", style: { marginTop: 0 } });
     view.replaceChildren(banner, tabBar, progressSlot);
@@ -85,7 +100,7 @@ export async function renderMe(view, accountId, params) {
   const q = new URLSearchParams({ limit: "15" });
   if (heroFilter) q.set("hero_id", heroFilter);
   api(`/api/players/${account}/patterns?${q}`)
-    .then((p) => patternsSlot.replaceChildren(...patternsView(p, account, q)))
+    .then((p) => patternsSlot.replaceChildren(...patternsView(p, account, q, meta)))
     .catch((err) => patternsSlot.replaceChildren(h("p", { class: "error" }, `Couldn't read your games: ${err.message}`)));
   return null;
 }
@@ -114,24 +129,27 @@ function trendText(t) {
   return "About the same lately.";
 }
 
-function patternsView(p, account, q) {
+function patternsView(p, account, q, meta) {
   if (!p.games) return [h("p", { class: "muted" }, "No games to compare yet.")];
   const lobby = Object.fromEntries((p.lobby ?? []).map((l) => [l.key, l]));
   const heading = h("h2", { style: { marginBottom: "1.4rem" } },
     p.enough ? `What keeps happening in your last ${p.games} games` : "Play a few more games for patterns to show");
 
   const recurring = p.recurring_distinct ?? p.recurring ?? [];
+  const tierName = p.next_tier ? (meta.ranks ?? []).find((r) => r.tier === p.next_tier.tier)?.name : null;
   const tilts = ["-1.4deg", "0.9deg", "-0.5deg", "1.2deg"];
   const issues = recurring.slice(0, 3).map((m, i) => {
     const l = lobby[m.key];
     return h("article", { class: "index-card", style: { "--tilt": tilts[i % tilts.length] } },
       h("div", { class: "count" }, `${m.flagged}`, h("small", {}, ` of ${m.games} games`)),
       h("h3", {}, m.label),
-      h("div", { class: "vs" },
+      h("div", { class: `vs${tierName ? " four" : ""}` },
         h("span", {}, "You", h("b", {}, fmtValue(m.typical_value, m.unit))),
-        h("span", { "data-tip": "Median of players at your level: recent games of the people you get matched with" }, "Your level",
+        h("span", { "data-tip": "Median of players at your level: recent games of the people you get matched with" }, tierName ? "Level" : "Your level",
           h("b", {}, m.peer_benchmark != null ? fmtValue(m.peer_benchmark, m.unit) : "–")),
-        h("span", {}, "Top players", h("b", {}, fmtValue(m.benchmark, m.unit)))),
+        tierName ? h("span", { "data-tip": `Median of ${tierName} players on the same hero: one rank tier above the players you're matched with` }, tierName,
+          h("b", {}, m.tier_benchmark != null ? fmtValue(m.tier_benchmark, m.unit) : "–")) : null,
+        h("span", {}, tierName ? "Top" : "Top players", h("b", {}, fmtValue(m.benchmark, m.unit)))),
       h("p", { class: "why" }, [
         l ? `Usually ${ordinal(Math.round(l.median_rank))} of 12 in your games.` : "",
         m.why ? `Why it matters: ${m.why}.` : "", trendText(m.trend)].filter(Boolean).join(" ")),
@@ -142,7 +160,7 @@ function patternsView(p, account, q) {
       h("div", { class: "count" }, `${m.strong}`, h("small", {}, ` of ${m.games} games`)),
       h("h3", {}, `Keep it up: ${m.label.toLowerCase()}`),
       h("p", { class: "why" }, `Better than most top players: you ${fmtValue(m.typical_value, m.unit)}, top players ${fmtValue(m.benchmark, m.unit)}.`)));
-  const focus = recurring.length ? focusCard(recurring[0]) : null;
+  const focus = recurring.length ? focusCard(recurring[0], tierName) : null;
 
   const d = p.deaths ?? {};
   const folders = h("div", { class: "folders" },
@@ -171,7 +189,9 @@ function patternsView(p, account, q) {
       buttonLabel: "Write my training plan", waitText: "Writing your plan, usually 20–40 seconds…",
       footer: "Written by Claude from your numbers.",
     }));
-  return [focus, h("section", { class: "section", style: { marginTop: 0 } }, heading, h("div", { class: "cards" }, issues, strengths), folders), plan];
+  const econ = economyWindow(p.economy, { tierName });
+  return [focus, h("section", { class: "section", style: { marginTop: 0 } }, heading, h("div", { class: "cards" }, issues, strengths),
+    econ ? h("div", { style: { marginTop: "2.2rem" } }, econ) : null, folders), plan];
 }
 
 // ------------------------------------------------------------------ next-game focus
@@ -210,9 +230,10 @@ function gameDots(m) {
     h("span", {}, "last games, oldest first"));
 }
 
-function focusCard(m) {
+function focusCard(m, tierName) {
   const lower = LOWER_IS_BETTER.test(m.key);
-  const points = [["You", m.typical_value, "you"], ["Your level", m.peer_benchmark, ""], ["Top players", m.benchmark, ""]].filter((x) => x[1] != null);
+  const points = [["You", m.typical_value, "you"], ["Your level", m.peer_benchmark, ""],
+    [tierName ?? "Next tier", tierName ? m.tier_benchmark : null, ""], ["Top players", m.benchmark, ""]].filter((x) => x[1] != null);
   const vals = points.map((x) => x[1]);
   let lo = Math.min(...vals), hi = Math.max(...vals);
   const pad = (hi - lo) * 0.12 || Math.abs(hi) * 0.1 || 1;
@@ -227,7 +248,15 @@ function focusCard(m) {
     h("div", {},
       h("div", { class: "ladder", role: "img", "aria-label": points.map((x) => `${x[0]} ${fmtValue(x[1], m.unit)}`).join(", ") },
         h("span", { class: "track" }),
-        points.map(([label, v, cls]) => h("span", { class: `mark ${cls}`, style: { left: pos(v) } }, h("b", {}, fmtValue(v, m.unit)), label))),
+        (() => {
+          // marks closer than ~14% apart alternate above the track so labels don't collide
+          let lastLeft = -100, up = false;
+          return points.map(([label, v, cls]) => [label, v, cls, parseFloat(pos(v))]).sort((a, b) => a[3] - b[3]).map(([label, v, cls, left]) => {
+            up = left - lastLeft < 14 ? !up : false;
+            lastLeft = left;
+            return h("span", { class: `mark ${cls}${up ? " up" : ""}`, style: { left: `${left}%` } }, h("b", {}, fmtValue(v, m.unit)), label);
+          });
+        })()),
       h("p", { class: "small", style: { marginTop: "1.6rem", color: "var(--paper-mute)" } },
-        `Below top players in ${m.flagged} of your last ${m.games} games. Aim for your level first.`)));
+        `Below top players in ${m.flagged} of your last ${m.games} games. ${tierName ? `Aim for ${tierName} first: one tier above the players you're matched with.` : "Aim for your level first."}`)));
 }

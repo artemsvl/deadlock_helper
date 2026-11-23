@@ -151,3 +151,15 @@ def test_lane_matchups(dataset, tables):
         assert 0 <= m["lane_won_adj"] <= 1
     detail = dataset.lane_matchup_detail(row["hero_id"], opponents[0])
     assert detail["games"] == 1 and detail["items"] == []  # too few games to compare
+
+
+def test_percentile_in_distribution():
+    from deadlock_helper.ladder import percentile_in
+
+    dist = {"percentile1": 10, "percentile5": 20, "percentile10": 30, "percentile25": 40, "percentile50": 50,
+            "percentile75": 60, "percentile90": 70, "percentile95": 80, "percentile99": 90}
+    assert percentile_in(dist, 50, True) == 50
+    assert percentile_in(dist, 55, True) == 62.5
+    assert percentile_in(dist, 95, True) == 100
+    assert percentile_in(dist, 55, False) == 37.5  # lower is better: being above the median is worse
+    assert percentile_in(dist, None, True) is None

@@ -117,3 +117,20 @@ def test_fixture_fights_and_midboss(tables):
     assert (pf["team_fights"] == int(f["team_fight"].sum())).all()
     assert pf["teamfight_presence"].drop_nulls().is_between(0, 1).all()
     assert (pf["teamfight_first_deaths"] <= pf["teamfight_deaths"]).all()
+
+
+def test_early_economy_interpolates_between_snapshots():
+    from deadlock_helper.features import early_economy
+
+    snaps = [
+        {"time_stamp_s": 540, "gold_lane_creep": 1800, "gold_lane_creep_orbs": 900, "possible_creeps": 60, "creep_kills": 45,
+         "gold_death_loss": 0, "gold_sources": [{"source": 6, "gold": 300, "gold_orbs": 0}]},
+        {"time_stamp_s": 720, "gold_lane_creep": 2400, "gold_lane_creep_orbs": 1200, "possible_creeps": 80, "creep_kills": 59,
+         "gold_death_loss": 200, "gold_sources": [{"source": 6, "gold": 600, "gold_orbs": 0}]},
+    ]
+    e = early_economy(snaps, 600, 1800)
+    assert e["eco_lasthits"] == 2000 and e["eco_orbs"] == 1000  # a third of the way from 540 s to 720 s
+    assert e["eco_assists"] == 400
+    assert abs(e["eco_orb_share"] - 1000 / 3000) < 1e-9
+    assert abs(e["eco_missed_troopers"] - (66.6667 - 49.6667)) < 1e-3
+    assert early_economy(snaps, 600, 500)["eco_lasthits"] is None  # game ended before 10:00

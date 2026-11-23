@@ -54,6 +54,18 @@ STAT_FIELDS = (
     "melee_kills", "ability_kills", "headshot_kills",
 )
 
+# Soul income sources (CitadelGoldSource ids) that have no named stat field. Checked against
+# 150 matches: 6 tracks assists (r = 0.92), 12 tracks power-up pickups from breakables
+# (r = 0.59); 8 (team bonus share), 9 (Assassinate bonus) and 10/11/13 (item income) are rarer
+# and less certain. Named fields cover 1 (kills), 2 (lane troopers: last hits + secured orbs),
+# 3 (jungle), 4 (objectives), 5 (treasure) and 7 (denies).
+SOURCE_COLUMNS = {
+    "src_assists": (6,),
+    "src_breakables": (12,),
+    "src_team_bonus": (8,),
+    "src_other": (9, 10, 11, 13),
+}
+
 LANING_WINDOW_S = (90, 420)  # used to infer lane mapping and the lane each player actually laned in
 
 
@@ -174,6 +186,8 @@ def extract_match(
                 "lb_rank": lb.get("leaderboard_rank"),
                 "lb_name": lb.get("account_name"),
                 "lb_candidates": lb.get("n_candidates"),
+                # ranked matches only: rank at the start of the match (tier * 10 + subrank, e.g. 74 = Archon 4)
+                "rank": (p.get("player_rank_data") or {}).get("initial_display_rank") or None,
             }
         )
 
@@ -208,6 +222,9 @@ def extract_match(
         for s in p.get("stats") or []:
             row = {"match_id": match_id, "player_slot": p["player_slot"], "time_s": s.get("time_stamp_s")}
             row.update({f: s.get(f) for f in STAT_FIELDS})
+            src = {g.get("source"): (g.get("gold") or 0) + (g.get("gold_orbs") or 0) for g in s.get("gold_sources") or []}
+            for col, ids in SOURCE_COLUMNS.items():
+                row[col] = sum(src.get(i, 0) for i in ids)
             stat_rows.append(row)
 
     # --- deaths ------------------------------------------------------------------------
@@ -331,6 +348,7 @@ PLAYER_SCHEMA = {
     "lb_rank": pl.UInt32,
     "lb_name": pl.String,
     "lb_candidates": pl.UInt32,
+    "rank": pl.UInt16,
 }
 ITEM_SCHEMA = {
     "match_id": pl.UInt64,
@@ -351,7 +369,7 @@ ITEM_SCHEMA = {
 }
 STAT_SCHEMA = {"match_id": pl.UInt64, "player_slot": pl.UInt8, "time_s": pl.UInt32} | {
     f: (pl.Float64 if f in ("weapon_power", "tech_power") else pl.Int64) for f in STAT_FIELDS
-}
+} | {c: pl.Int64 for c in SOURCE_COLUMNS}
 DEATH_SCHEMA = {
     "match_id": pl.UInt64,
     "player_slot": pl.UInt8,

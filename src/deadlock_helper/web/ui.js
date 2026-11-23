@@ -292,3 +292,31 @@ export function heroBanner(meta, heroId, { back = null, title = null, after = []
         title ? null : nameArt(meta, heroId),
         after)));
 }
+
+// ------------------------------------------------------------------ shop cards
+const backer = (slot, tier) => `/assets/ui/shop__catalog__cards__card_backer_${slot ?? "weapon"}_t${tier}.png`;
+
+// An item as an in-game shop card: category/tier card backer, cost, name, optional usage bar
+// (`bought`, a 0-1 share) and a caption line under it.
+export function shopCard(meta, it) {
+  const item = meta.items[it.item_id] ?? {};
+  const tip = [item.name ?? `Item ${it.item_id}`,
+    it.bought != null ? `${pct(it.bought)} of this build's players bought it${it.median_s != null ? `, median ${clock(it.median_s)}` : ""}` : null,
+    it.note ? `Author: ${it.note}` : null, it.tip ?? null].filter(Boolean).join("\n");
+  const tier = Math.min(Math.max(item.tier ?? 1, 1), 4);
+  return h("div", { class: `shop-card cat-${item.slot ?? "weapon"} tier-${tier}${it.note ? " noted" : ""}`, style: { "--backer": `url("${backer(item.slot, tier)}")` }, "data-tip": tip },
+    item.cost ? h("span", { class: "cost" }, item.cost.toLocaleString()) : null,
+    h("img", { src: item.icon ?? "", alt: "", loading: "lazy" }),
+    h("span", { class: "nm" }, item.name ?? ""),
+    it.bought != null ? h("span", { class: "use", "aria-label": `${pct(it.bought)} bought it` }, h("span", { style: { width: `${Math.round(it.bought * 100)}%` } })) : null,
+    it.caption ? h("span", { class: "cap" }, it.caption) : null);
+}
+
+
+// ------------------------------------------------------------------ charts (Observable Plot, loaded on demand)
+const PLOT_URL = "https://cdn.jsdelivr.net/npm/@observablehq/plot@0.6.16/+esm";
+let plotModule = null;
+export const loadPlot = async () => (plotModule ??= await import(PLOT_URL));
+export function plotStyle() {
+  return { background: "transparent", color: cssVar("--bone-2"), fontFamily: cssVar("--font-ui") || "system-ui, sans-serif", fontSize: "12px" };
+}

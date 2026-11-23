@@ -10,6 +10,7 @@ import math
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import polars as pl
 
 from .build import scan
@@ -30,6 +31,8 @@ MAX_CURVE_MINUTE = 45
 REFERENCE_MIN_LB = 4  # benchmark matches: at least this many leaderboard players
 MIN_REFERENCE_GAMES = 40
 MIN_PEER_GAMES = 30
+PLAN_PRIOR_GAMES = 20  # per-enemy win rates are shrunk toward the style's overall rate with this weight
+PLAN_PRIOR_STYLE = 60  # a style's / build's overall win rate is shrunk toward the hero's with this weight
 
 
 def benchmark_since(paths: Paths):
@@ -496,3 +499,169 @@ class Dataset:
         if hero.height >= MIN_PEER_GAMES:
             return hero, "players at your level on this hero"
         return pf, "players at your level (all heroes)"
+
+    # ------------------------------------------------------------------ pre-game plan
+    def _vs_enemies(self, feats: pl.DataFrame, enemies: list[int]) -> pl.DataFrame:
+        """One row per (game of `feats`, enemy hero from `enemies` on the other team)."""
+        enemy_rows = self.players.select("match_id", pl.col("team").alias("enemy_team"), pl.col("hero_id").alias("enemy")).filter(
+            pl.col("enemy").is_in(enemies))
+        return feats.join(enemy_rows, on="match_id").filter(pl.col("team") != pl.col("enemy_team"))
+
+    def plan(self, hero_id: int, enemies: list[int], prior_games: float = PLAN_PRIOR_GAMES) -> dict[str, Any]:
+        """What does well for `hero_id` against these enemy heroes (descriptive, shrunk toward baselines)."""
+        feats = self._hero_features_with_style(hero_id)
+        if feats.is_empty():
+            return {"hero_id": hero_id, "games": 0}
+        hero_wr = float(feats["won"].mean())
+        vs = self._vs_enemies(feats, enemies) if enemies else feats.head(0).with_columns(enemy=pl.lit(0))
+        # hero baseline against each enemy
+        base = {e: (float(g["won"].mean()), g.height) for (e,), g in vs.group_by("enemy")} if vs.height else {}
+
+        def shrunk(wins: float, games: int, prior: float, weight: float) -> float:
+            return (wins + prior * weight) / (games + weight)
+
+        def edge(group_col: str, min_games: int) -> list[dict[str, Any]]:
+            """Two-level shrinkage: a style's (or build's) overall win rate is pulled toward the hero's,
+            then its rate against each enemy is pulled toward the hero's rate against that enemy plus the
+            style's overall difference. Small groups therefore can't top the list on noise."""
+            rows = []
+            overall = feats.group_by(group_col).agg(games=pl.len(), wins=pl.col("won").sum()).filter(pl.col("games") >= min_games)
+            for r in overall.iter_rows(named=True):
+                key = r[group_col]
+                if key is None:
+                    continue
+                group_edge = shrunk(r["wins"], r["games"], hero_wr, PLAN_PRIOR_STYLE) - hero_wr
+                per_enemy = []
+                for e in enemies:
+                    g = vs.filter((pl.col(group_col) == key) & (pl.col("enemy") == e))
+                    base_wr = base.get(e, (hero_wr, 0))[0]
+                    est = shrunk(float(g["won"].sum()), g.height, base_wr + group_edge, prior_games)
+                    per_enemy.append({"enemy": e, "games": g.height, "win_rate": est, "edge": est - base_wr})
+                rows.append({group_col: key, "games": r["games"], "win_rate": r["wins"] / r["games"],
+                             "edge": float(np.mean([p["edge"] for p in per_enemy])) if per_enemy else group_edge,
+                             "vs": per_enemy})
+            # rank by edge; within 2 points of each other, the more-played group first
+            rows.sort(key=lambda x: (-round(x["edge"] / 0.02), -x["games"]))
+            return rows
+
+        styles = edge("style", 30)
+        hs = self.styles(hero_id)
+        by_name = {s["name"]: s for s in (hs.styles if hs else [])}
+        for s in styles:
+            d = by_name.get(s["style"], {})
+            s.update(plan=d.get("plan"), core=d.get("core"), signature=d.get("signature"), ability_focus=d.get("ability_focus"),
+                     builds=d.get("builds"), index=d.get("index"))
+        builds_all = self.builds()
+        builds = [b | {"name": builds_all[int(b["hero_build_id"])].name} for b in edge("hero_build_id", 8)
+                  if int(b["hero_build_id"]) in builds_all][:5]
+
+        counters: dict[int, dict[str, Any]] = {}
+        for e in enemies:
+            for r in self.counters(hero_id, "hero", e, top_only=False)["items"]:
+                if r["diff"] >= 0.06 and r["z"] >= 2.5 and r["rate_with"] >= 0.2:
+                    c = counters.setdefault(r["item_id"], {"item_id": r["item_id"], "against": [], "best_diff": 0.0, "rate_with": 0.0})
+                    c["against"].append({"enemy": e, "diff": r["diff"], "rate_with": r["rate_with"], "rate_without": r["rate_without"]})
+                    if r["diff"] > c["best_diff"]:
+                        c.update(best_diff=r["diff"], rate_with=r["rate_with"])
+        counter_list = sorted(counters.values(), key=lambda c: -(c["best_diff"] + 0.03 * len(c["against"])))[:8]
+        lane_info = self.lane_matchups(hero_id, min_games=1)
+        lanes = {m["enemy"]: {"lane_games": m["games"], "lane_won": m["lane_won"], "lane_won_adj": m["lane_won_adj"], "lane_diff": m["lane_diff"]}
+                 for m in lane_info["matchups"] if m["enemy"] in enemies}
+        return {
+            "hero_id": hero_id, "games": feats.height, "win_rate": hero_wr, "enemies": enemies,
+            "vs_enemy": [{"enemy": e, "win_rate": wr, "games": n, **lanes.get(e, {})} for e, (wr, n) in base.items()],
+            "lane_overall": lane_info.get("overall"),
+            "styles": styles, "builds": builds, "counters": counter_list,
+        }
+
+    def player_typical(self, account_id: int, hero_id: int) -> dict[str, Any]:
+        """Medians of the game-plan metrics over this account's built games on `hero_id`."""
+        from .playstyles import PLAN_METRICS
+
+        mine = scan(self.paths, "players").filter((pl.col("account_id") == account_id) & (pl.col("hero_id") == hero_id)).select(
+            "match_id", "player_slot").collect()
+        if mine.is_empty():
+            return {"games": 0}
+        feats = scan(self.paths, "player_features").join(mine.lazy(), on=["match_id", "player_slot"]).collect()
+        out: dict[str, Any] = {"games": feats.height}
+        for k in PLAN_METRICS:
+            if k in feats.columns and feats[k].drop_nulls().len():
+                out[k] = float(feats[k].drop_nulls().median())
+        return out
+
+    # ------------------------------------------------------------------ lane matchups
+    def _lane_rows(self, hero_id: int, top_only: bool = False) -> pl.DataFrame:
+        """One row per (game of `hero_id`, enemy hero in the same lane during laning)."""
+        feats = self.hero_features(hero_id, top_only=top_only)
+        if feats.is_empty():
+            return feats
+        opp = self.players.select("match_id", pl.col("team").alias("enemy_team"), "laning_lane", pl.col("hero_id").alias("enemy"))
+        return feats.join(opp, on=["match_id", "laning_lane"]).filter(pl.col("team") != pl.col("enemy_team"))
+
+    def lane_matchups(self, hero_id: int, top_only: bool = False, min_games: int = 5) -> dict[str, Any]:
+        """How laning goes for `hero_id` against each enemy hero met in lane."""
+        feats = self.hero_features(hero_id, top_only=top_only)
+        rows = self._lane_rows(hero_id, top_only)
+        if rows.is_empty():
+            return {"hero_id": hero_id, "games": 0, "matchups": []}
+        overall = feats.select(
+            games=pl.len(),
+            lane_won=(pl.col("lane_nw_diff_10") > 0).mean(),
+            lane_diff=pl.col("lane_nw_diff_10").median(),
+            win_rate=pl.col("won").mean(),
+            deaths_0_10=pl.col("deaths_0_10").mean(),
+            left_lane_s=pl.col("left_lane_s").median(),
+        ).row(0, named=True)
+        per = (
+            rows.group_by("enemy")
+            .agg(
+                games=pl.len(),
+                lane_won=(pl.col("lane_nw_diff_10") > 0).mean(),
+                lane_diff=pl.col("lane_nw_diff_10").median(),
+                win_rate=pl.col("won").mean(),
+                deaths_0_10=pl.col("deaths_0_10").mean(),
+                left_lane_s=pl.col("left_lane_s").median(),
+            )
+            .filter(pl.col("games") >= min_games)
+            .with_columns(
+                # pulled toward the hero's overall lane-won rate so 6-game matchups don't look extreme
+                lane_won_adj=(pl.col("lane_won") * pl.col("games") + overall["lane_won"] * PLAN_PRIOR_GAMES) / (pl.col("games") + PLAN_PRIOR_GAMES)
+            )
+            .sort("lane_won_adj")
+        )
+        return {"hero_id": hero_id, "games": overall["games"], "overall": overall, "matchups": per.to_dicts()}
+
+    def lane_matchup_detail(self, hero_id: int, enemy: int, top_only: bool = False, before_s: int = 600) -> dict[str, Any]:
+        """Items bought before `before_s` against this lane opponent vs. in other lanes, and how
+        the lanes that went well differed from those that didn't."""
+        rows = self._lane_rows(hero_id, top_only)
+        if rows.is_empty():
+            return {"games": 0, "items": []}
+        keys = rows.select("match_id", "player_slot", (pl.col("enemy") == enemy).alias("vs")).group_by("match_id", "player_slot").agg(pl.col("vs").any())
+        n_vs = int(keys["vs"].sum())
+        n_other = keys.height - n_vs
+        out: dict[str, Any] = {"games": n_vs, "other_games": n_other, "items": [], "won_lanes": None}
+        if n_vs < 5 or n_other < 5:
+            return out
+        early = self.purchases.filter(pl.col("bought_at_s") < before_s).join(keys, on=["match_id", "player_slot"])
+        rates = (
+            early.group_by("item_id")
+            .agg(n_vs=pl.col("vs").sum(), n_other=(~pl.col("vs")).sum(), t=pl.col("bought_at_s").filter(pl.col("vs")).median())
+            .with_columns(rate_vs=pl.col("n_vs") / n_vs, rate_other=pl.col("n_other") / n_other)
+            .with_columns(diff=pl.col("rate_vs") - pl.col("rate_other"))
+        )
+        p = (rates["n_vs"] + rates["n_other"]) / (n_vs + n_other)
+        se = (p * (1 - p) * (1 / n_vs + 1 / n_other)).sqrt()
+        rates = rates.with_columns(z=(pl.col("diff") / pl.Series(se).replace(0, None)).fill_null(0))
+        out["items"] = rates.filter((pl.col("rate_vs") >= 0.1) | (pl.col("rate_other") >= 0.1)).sort("z", descending=True).to_dicts()
+        # within this matchup: lanes won vs lost
+        vs = rows.filter(pl.col("enemy") == enemy).unique(["match_id", "player_slot"])
+        won = vs.filter(pl.col("lane_nw_diff_10") > 0)
+        lost = vs.filter(pl.col("lane_nw_diff_10") <= 0)
+        if won.height >= 5 and lost.height >= 5:
+            cols = [c for c in ("last_hit_rate_10", "deaths_0_10", "jungle_0_10", "left_lane_s", "hero_damage_per_min") if c in vs.columns]
+            out["won_lanes"] = {
+                "won": won.height, "lost": lost.height,
+                "compare": [{"key": c, "won": won[c].median(), "lost": lost[c].median()} for c in cols],
+            }
+        return out

@@ -1,9 +1,8 @@
 // One published in-game build, laid out like the in-game build editor: item stages as shop
 // cards, the ability order as a stage grid, and what the build's players actually did.
-import { api, clock, getMeta, h, heroBanner, heroName, pct, souls } from "../ui.js";
+import { api, clock, getMeta, h, heroBanner, heroName, pct, shopCard, souls } from "../ui.js";
 
 const ROMAN = ["", "I", "II", "III", "IV"];
-const backer = (slot, tier) => `/assets/ui/shop__catalog__cards__card_backer_${slot ?? "weapon"}_t${Math.min(Math.max(tier ?? 1, 1), 4)}.png`;
 
 export async function renderBuild(view, buildId) {
   const [meta, b] = await Promise.all([getMeta(), api(`/api/builds/${buildId}`)]);
@@ -63,19 +62,6 @@ export async function renderBuild(view, buildId) {
 
   view.replaceChildren(head, h("div", { class: "build-layout" }, h("div", { class: "build-main" }, stages, abilities), side));
   return null;
-}
-
-function shopCard(meta, it) {
-  const item = meta.items[it.item_id] ?? {};
-  const tip = [item.name ?? `Item ${it.item_id}`,
-    it.bought != null ? `${pct(it.bought)} of this build's players bought it${it.median_s != null ? `, median ${clock(it.median_s)}` : ""}` : null,
-    it.note ? `Author: ${it.note}` : null].filter(Boolean).join("\n");
-  const tier = Math.min(Math.max(item.tier ?? 1, 1), 4);
-  return h("div", { class: `shop-card cat-${item.slot ?? "weapon"} tier-${tier}${it.note ? " noted" : ""}`, style: { "--backer": `url("${backer(item.slot, tier)}")` }, "data-tip": tip },
-    item.cost ? h("span", { class: "cost" }, item.cost.toLocaleString()) : null,
-    h("img", { src: item.icon ?? "", alt: "", loading: "lazy" }),
-    h("span", { class: "nm" }, item.name ?? ""),
-    it.bought != null ? h("span", { class: "use", "aria-label": `${pct(it.bought)} bought it` }, h("span", { style: { width: `${Math.round(it.bought * 100)}%` } })) : null);
 }
 
 function abilityWindow(b) {

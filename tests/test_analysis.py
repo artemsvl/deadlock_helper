@@ -117,3 +117,37 @@ def test_peer_benchmark(tables, tmp_path_factory):
     r = build_review(ds, Assets(heroes={}, items={}, map={}), None, tables, account_id=1001)
     nw = next(c for c in r["comparisons"] if c["key"] == "nw_10")
     assert nw["peer_median"] is not None and r["peers"]["games"] == 11
+
+
+def test_plan_against_enemies(dataset, tables):
+    players = tables["players"]
+    hero_id = players["hero_id"][0]
+    team = players["team"][0]
+    enemies = players.filter(pl.col("team") != team)["hero_id"].to_list()[:3]
+    plan = dataset.plan(hero_id, enemies)
+    assert plan["games"] == 1 and plan["enemies"] == enemies
+    # one game against each enemy, and the hero's result in that game
+    assert {v["enemy"] for v in plan["vs_enemy"]} == set(enemies)
+    assert all(v["games"] == 1 and v["win_rate"] == plan["win_rate"] for v in plan["vs_enemy"])
+    assert plan["styles"] == [] and plan["builds"] == []  # too few games for styles/builds
+    assert isinstance(plan["counters"], list)
+
+
+def test_plan_without_enemies_and_unknown_hero(dataset, tables):
+    hero_id = tables["players"]["hero_id"][0]
+    assert dataset.plan(hero_id, [])["vs_enemy"] == []
+    assert dataset.plan(999_999, [1, 2])["games"] == 0
+
+
+def test_lane_matchups(dataset, tables):
+    players = tables["players"]
+    row = players.row(0, named=True)
+    lm = dataset.lane_matchups(row["hero_id"], min_games=1)
+    opponents = players.filter((pl.col("team") != row["team"]) & (pl.col("laning_lane") == row["laning_lane"]))["hero_id"].to_list()
+    assert lm["games"] == 1
+    assert sorted(m["enemy"] for m in lm["matchups"]) == sorted(opponents)
+    for m in lm["matchups"]:
+        assert m["games"] == 1 and m["win_rate"] == float(row["won"])
+        assert 0 <= m["lane_won_adj"] <= 1
+    detail = dataset.lane_matchup_detail(row["hero_id"], opponents[0])
+    assert detail["games"] == 1 and detail["items"] == []  # too few games to compare

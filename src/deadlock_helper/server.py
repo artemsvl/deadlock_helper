@@ -194,6 +194,16 @@ def create_app(paths: Paths) -> FastAPI:
             "families": hs.families,
         })
 
+    @app.get("/api/heroes/{hero_id}/lanes")
+    def get_lanes(hero_id: int, top: bool = False) -> Response:
+        dataset.refresh()
+        return _json(dataset.lane_matchups(hero_id, top))
+
+    @app.get("/api/heroes/{hero_id}/lanes/{enemy}")
+    def get_lane_detail(hero_id: int, enemy: int, top: bool = False) -> Response:
+        dataset.refresh()
+        return _json(dataset.lane_matchup_detail(hero_id, enemy, top))
+
     @app.get("/api/heroes/{hero_id}/builds")
     def get_hero_builds(hero_id: int) -> Response:
         dataset.refresh()
@@ -208,6 +218,22 @@ def create_app(paths: Paths) -> FastAPI:
         detail["abilities"] = [{"id": a, **ability_icons.get(a, {"name": None, "icon": None})}
                                for a in assets.abilities.get(detail["hero_id"], []) if a]
         return _json(detail)
+
+    @app.get("/api/plan")
+    def get_plan(hero: int, vs: str = "", account: int | None = None) -> Response:
+        """Pre-game plan for `hero` against the enemy heroes in `vs` (comma-separated ids)."""
+        try:
+            enemies = list(dict.fromkeys(int(x) for x in vs.split(",") if x.strip() and int(x) != hero))[:6]
+        except ValueError as e:
+            raise HTTPException(400, "vs must be comma-separated hero ids") from e
+        dataset.refresh()
+        plan = dataset.plan(hero, enemies)
+        names = [assets.items[a].name if a in assets.items else None for a in assets.abilities.get(hero, [])]
+        for st in plan.get("styles", []):
+            st["ability_names"] = names
+        acc = account if account is not None else my_account_id()
+        plan["you"] = dataset.player_typical(acc, hero) if acc is not None else {"games": 0}
+        return _json(plan)
 
     # ---------------------------------------------------------------- your matches + reviews
     @app.get("/api/me")
@@ -301,6 +327,28 @@ def create_app(paths: Paths) -> FastAPI:
         hero = assets.hero_name(hero_id) if hero_id else None
         return _json({**summary, "coach_available": coach.available(),
                       "coach_text": coach.cached_patterns(paths, account_id, summary, hero) if summary["games"] else None})
+
+    @app.get("/api/players/{account_id}/progress")
+    def get_progress(account_id: int, hero_id: int | None = None, limit: int = Query(40, le=80)) -> Response:
+        """Per-game values of every review measure, oldest first, next to that game's benchmarks."""
+        remote, _ = remote_history(account_id)
+        games = [m for m in sorted(remote, key=lambda m: -(m.get("start_time") or 0)) if m.get("game_mode") == 1]
+        if hero_id is not None:
+            games = [m for m in games if m.get("hero_id") == hero_id]
+        rows, measures, skipped = [], {}, 0
+        for m in reversed(games[:limit]):
+            try:
+                r = review_for(m["match_id"], account_id)
+            except (APIError, LookupError, KeyError, ValueError):
+                skipped += 1
+                continue
+            values = {}
+            for c in r["comparisons"]:
+                measures.setdefault(c["key"], {k: c.get(k) for k in ("key", "label", "group", "unit", "direction", "why")})
+                values[c["key"]] = {k: c.get(k) for k in ("value", "median", "peer_median", "percentile")}
+            rows.append({"match_id": m["match_id"], "start_time": m.get("start_time"), "hero_id": m.get("hero_id"),
+                         "won": r["match"].get("won"), "values": values})
+        return _json({"games": rows, "measures": list(measures.values()), "skipped": skipped})
 
     @app.post("/api/players/{account_id}/patterns/coach")
     def post_patterns_coach(account_id: int, hero_id: int | None = None, limit: int = Query(15, le=40), refresh: bool = False) -> Response:

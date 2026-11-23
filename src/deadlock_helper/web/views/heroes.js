@@ -1,9 +1,6 @@
 // Hero grid and hero detail: movement by minute, item timings, buys against an enemy.
-import { api, clock, cssVar, getMeta, h, heroBanner, heroName, heroVars, itemIcon, nameArt, pct, SLOT_VARS, souls, sortableTable, swatch, tabs, tilt, ZONE_VARS } from "../ui.js";
+import { api, clock, cssVar, getMeta, h, heroBanner, heroIcon, heroName, heroVars, itemIcon, loadPlot, nameArt, pct, plotStyle, shopCard, SLOT_VARS, souls, sortableTable, swatch, tabs, tilt, ZONE_VARS } from "../ui.js";
 
-const PLOT_URL = "https://cdn.jsdelivr.net/npm/@observablehq/plot@0.6.16/+esm";
-let plotModule = null;
-const loadPlot = async () => (plotModule ??= await import(PLOT_URL));
 
 const SORTS = [
   ["games", "Most played", (r) => r.games],
@@ -12,7 +9,7 @@ const SORTS = [
   ["name", "Name", null],
 ];
 
-const HERO_TABS = [["styles", "Playstyles"], ["builds", "Builds"], ["items", "Item timings"], ["movement", "Movement"], ["counters", "Against enemies"]];
+const HERO_TABS = [["styles", "Playstyles"], ["builds", "Builds"], ["lanes", "Lanes"], ["items", "Item timings"], ["movement", "Movement"], ["counters", "Against enemies"]];
 const audience = (top) => (top ? "leaderboard players" : "players in these matches");
 const topParam = (top) => (top ? "?top=1" : "");
 
@@ -154,7 +151,7 @@ export async function renderHero(view, heroId, params) {
     }
   }
   const panes = { styles: () => stylesSection, items: () => itemsSection, movement: () => movement, counters: () => counters,
-    builds: () => buildsSection(heroId, meta, name) };
+    builds: () => buildsSection(heroId, meta, name), lanes: () => lanesSection(heroId, meta, name, top) };
   view.style.setProperty("--hero", meta.heroes[heroId]?.color ?? "");
   view.replaceChildren(head, tabBar, panes[tab]());
   if (tab === "counters" && opponents.length) loadCounters(vsSelect.value);
@@ -165,9 +162,6 @@ function stat(label, value, tip = null) {
   return h("div", { "data-tip": tip }, h("dt", {}, label), h("dd", {}, value));
 }
 
-function plotStyle() {
-  return { background: "transparent", color: cssVar("--bone-2"), fontFamily: "Jost, system-ui, sans-serif", fontSize: "13px" };
-}
 
 function movementChart(Plot, curve, zones, zoneColors) {
   const byMinute = new Map();
@@ -339,4 +333,71 @@ function buildsSection(heroId, meta, heroNameText) {
         h("span", { class: "small muted hide-sm" }, b.style ? `Mostly ${b.style}` : "")))));
   }).catch((err) => body.replaceChildren(h("p", { class: "error" }, `Couldn't load builds: ${err.message}`)));
   return section;
+}
+
+// ------------------------------------------------------------------ lane matchups
+const LANE_COMPARE = {
+  last_hit_rate_10: ["Last hits / troopers by 10:00", "pct"], deaths_0_10: ["Deaths before 10:00", "count"],
+  jungle_0_10: ["Time in jungle, 0–10 min", "pct"], left_lane_s: ["Left lane at", "time"], hero_damage_per_min: ["Hero damage per minute", "num"],
+};
+
+function lanesSection(heroId, meta, name, top) {
+  const body = h("div", {}, h("p", { class: "loading" }, "Reading lanes…"));
+  const detail = h("div", { class: "lane-detail" });
+  const signed = (v) => (v == null ? "–" : `${v >= 0 ? "+" : "−"}${souls(Math.abs(v))}`);
+  api(`/api/heroes/${heroId}/lanes${topParam(top)}`).then((d) => {
+    if (!d.matchups.length) { body.replaceChildren(h("p", { class: "empty" }, "Not enough games to compare lanes yet.")); return; }
+    const o = d.overall;
+    const open = (r) => loadDetail(r.enemy);
+    body.replaceChildren(
+      h("p", { class: "lede", style: { marginBottom: "1.2rem" } }, `How the first 10 minutes go for ${name} against each hero it meets in lane. A lane counts as won when ${name} has more souls than its lane opponents at 10:00. Overall ${name} wins ${pct(o.lane_won)} of lanes, median ${signed(o.lane_diff)} souls.`),
+      h("div", { class: "lanes-layout" },
+        h("section", { class: "window" },
+          h("header", { class: "window-title" }, h("h3", {}, "Lane opponents"), h("small", {}, "Hardest first. Click a row for details")),
+          h("div", { class: "window-body table-scroll", style: { padding: 0 } }, sortableTable([
+            { key: "enemy", label: "Opponent", sort: (r) => heroName(meta, r.enemy),
+              render: (r) => h("span", { class: "item-cell" }, heroIcon(meta, r.enemy, { small: true }), heroName(meta, r.enemy)) },
+            { key: "games", label: "Games", num: true },
+            { key: "lane_won_adj", label: "Lanes won", num: true,
+              render: (r) => h("span", { class: `lane-won ${r.lane_won_adj < o.lane_won - 0.05 ? "down" : r.lane_won_adj > o.lane_won + 0.05 ? "up" : ""}`,
+                "data-tip": `${pct(r.lane_won)} in ${r.games} games; pulled toward ${pct(o.lane_won)} (all lanes) because samples are small` }, pct(r.lane_won_adj)) },
+            { key: "lane_diff", label: "Souls at 10:00", num: true, render: (r) => h("span", { "data-tip": "Median souls ahead of (or behind) the lane opponents at 10:00" }, signed(r.lane_diff)) },
+            { key: "deaths_0_10", label: "Deaths by 10:00", num: true, render: (r) => r.deaths_0_10.toFixed(1) },
+            { key: "win_rate", label: "Game won", num: true, render: (r) => pct(r.win_rate) },
+          ], d.matchups, { sortKey: "lane_won_adj", desc: false, onRowClick: open }))),
+        detail));
+    loadDetail(d.matchups[0].enemy);
+  }).catch((err) => body.replaceChildren(h("p", { class: "error" }, `Couldn't read lanes: ${err.message}`)));
+
+  async function loadDetail(enemy) {
+    detail.replaceChildren(h("p", { class: "loading" }, "Comparing…"));
+    const d = await api(`/api/heroes/${heroId}/lanes/${enemy}${topParam(top)}`);
+    const vsName = heroName(meta, enemy);
+    const items = d.items.filter((i) => i.diff >= 0.04 && i.z >= 1.5 && meta.items[i.item_id]).slice(0, 6);
+    const wl = d.won_lanes;
+    detail.replaceChildren(h("section", { class: "window" },
+      h("header", { class: "window-title" }, h("h3", {}, `${name} vs ${vsName} in lane`), h("small", {}, `${d.games} games`)),
+      h("div", { class: "window-body" },
+        h("h4", { class: "mini" }, "Bought before 10:00 more often in this lane"),
+        items.length ? h("div", { class: "shop-row" }, items.map((i) => shopCard(meta, {
+          item_id: i.item_id, caption: `${pct(i.rate_vs)} vs ${pct(i.rate_other)}`,
+          tip: `${pct(i.rate_vs)} of ${name} players buy it before 10:00 against ${vsName}, ${pct(i.rate_other)} in other lanes${i.t != null ? `\nmedian ${clock(i.t)}` : ""}`,
+        }))) : h("p", { class: "muted small" }, "Nothing stands out: early items are about the same as in other lanes."),
+        wl ? [h("h4", { class: "mini", style: { marginTop: "1.2rem" } }, `Lanes won (${wl.won}) vs lost (${wl.lost}) against ${vsName}`),
+          h("table", { class: "targets" },
+            h("thead", {}, h("tr", {}, h("th", {}, ""), h("th", {}, "Won"), h("th", {}, "Lost"))),
+            h("tbody", {}, wl.compare.filter((c) => LANE_COMPARE[c.key]).map((c) => h("tr", {},
+              h("td", {}, LANE_COMPARE[c.key][0]),
+              h("td", {}, h("b", {}, fmtV(c.won, LANE_COMPARE[c.key][1]))), h("td", {}, fmtV(c.lost, LANE_COMPARE[c.key][1]))))))]
+          : h("p", { class: "muted small", style: { marginTop: "1rem" } }, "Too few games to compare won and lost lanes."))));
+  }
+  return h("section", {}, body);
+}
+
+function fmtV(v, unit) {
+  if (v == null) return "–";
+  if (unit === "pct") return pct(v);
+  if (unit === "time") return clock(v);
+  if (unit === "count") return v.toFixed(1);
+  return Math.round(v).toLocaleString();
 }

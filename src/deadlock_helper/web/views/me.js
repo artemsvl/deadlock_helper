@@ -1,5 +1,8 @@
 // Home: your recent games, what keeps happening across them, and a training plan.
-import { api, claudeBlock, clock, fmtValue, getMeta, h, heroName, heroVars, nameArt, ordinal, pct, souls, stamp } from "../ui.js";
+import { api, claudeBlock, clock, fmtValue, getMeta, h, heroName, heroVars, nameArt, ordinal, pct, souls, stamp, tabs } from "../ui.js";
+import { renderProgress } from "./progress.js";
+
+const HOME_TABS = [["overview", "What keeps happening"], ["progress", "Progress"], ["games", "Games"]];
 
 const fmtDate = (unix) =>
   new Date(unix * 1000).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
@@ -10,6 +13,7 @@ export async function renderMe(view, accountId, params) {
   const own = account != null && account === me.account_id;
   const base = own && accountId == null ? "#/" : `#/player/${account}`;
   const heroFilter = params?.get("hero") ? Number(params.get("hero")) : null;
+  const tab = HOME_TABS.some(([k]) => k === params?.get("tab")) ? params.get("tab") : "overview";
 
   const switcher = h("details", { class: "small muted" },
     h("summary", { style: { cursor: "pointer" } }, "Look at another player"),
@@ -39,9 +43,9 @@ export async function renderMe(view, accountId, params) {
   const shown = heroFilter ? normal.filter((m) => m.hero_id === heroFilter) : normal;
 
   const chips = h("div", { class: "chips", role: "group", "aria-label": "Hero" },
-    h("a", { class: "chip", href: base, "aria-current": heroFilter == null ? "true" : null }, "All heroes", h("span", { class: "n" }, normal.length)),
+    h("a", { class: "chip", href: tab === "overview" ? base : `${base}?tab=${tab}`, "aria-current": heroFilter == null ? "true" : null }, "All heroes", h("span", { class: "n" }, normal.length)),
     Object.entries(heroCounts).sort((a, b) => b[1] - a[1]).map(([hid, n]) =>
-      h("a", { class: "chip", href: `${base}?hero=${hid}`, "aria-current": Number(hid) === heroFilter ? "true" : null },
+      h("a", { class: "chip", href: `${base}?hero=${hid}${tab === "overview" ? "" : `&tab=${tab}`}`, "aria-current": Number(hid) === heroFilter ? "true" : null },
         heroName(meta, Number(hid)), h("span", { class: "n" }, n))));
 
   const banner = h("header", { class: "banner", style: heroVars(meta, mainHero) },
@@ -52,13 +56,31 @@ export async function renderMe(view, accountId, params) {
       h("div", { class: "filters", style: { marginTop: "1.2rem" } }, chips),
       h("div", { style: { marginTop: "0.7rem" } }, switcher)));
 
-  const patternsSlot = h("div", {}, h("p", { class: "loading", style: { padding: "1rem 0" } }, "Reading your games and comparing them with top players…"));
-  const gamesSection = h("section", { class: "section" },
-    h("h2", { style: { marginBottom: "1rem" } }, "Games"),
+  const tabLink = (k) => {
+    const q = new URLSearchParams();
+    if (heroFilter) q.set("hero", heroFilter);
+    if (k !== "overview") q.set("tab", k);
+    const qs = q.toString();
+    return qs ? `${base}?${qs}` : base;
+  };
+  const tabBar = h("div", { class: "home-tabs" }, tabs(HOME_TABS, tab, tabLink));
+
+  const gamesSection = h("section", { class: "section", style: { marginTop: 0 } },
     note ? h("p", { class: "muted small" }, note) : null,
     shown.length ? h("div", { class: "tickets" }, shown.slice(0, 25).map((m) => ticket(meta, m, account))) :
       h("p", { class: "empty" }, "No normal-mode games found for this account."));
-  view.replaceChildren(banner, h("div", { class: "after-banner" }), patternsSlot, gamesSection);
+  if (tab === "games") {
+    view.replaceChildren(banner, tabBar, gamesSection);
+    return null;
+  }
+  if (tab === "progress") {
+    const progressSlot = h("section", { class: "section", style: { marginTop: 0 } });
+    view.replaceChildren(banner, tabBar, progressSlot);
+    renderProgress(progressSlot, meta, account, heroFilter);
+    return null;
+  }
+  const patternsSlot = h("div", {}, h("p", { class: "loading", style: { padding: "1rem 0" } }, "Reading your games and comparing them with top players…"));
+  view.replaceChildren(banner, tabBar, patternsSlot);
 
   const q = new URLSearchParams({ limit: "15" });
   if (heroFilter) q.set("hero_id", heroFilter);

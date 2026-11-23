@@ -1,7 +1,7 @@
 // Pre-game plan: pick your hero and the enemy team (during hero select or the loading screen)
 // and get the playstyle, builds, counter-items and numbers that worked against that lineup,
 // plus reminders from your own games.
-import { api, clock, fmtValue, getMeta, h, heroBanner, heroName, itemIcon, pct, rateRange, shopCard } from "../ui.js";
+import { api, clock, fmtValue, getMeta, h, heroBanner, heroName, itemIcon, pct, rateRange, shopCard, souls } from "../ui.js";
 
 const MAX_ENEMIES = 6;
 
@@ -23,6 +23,8 @@ export async function renderPlan(view, params) {
   const playable = heroTable.filter((r) => r.games >= 20).map((r) => r.hero_id);
   let hero = params.get("hero") ? Number(params.get("hero")) : null;
   const enemies = (params.get("vs") ?? "").split(",").filter(Boolean).map(Number).slice(0, MAX_ENEMIES);
+  const lane = (params.get("lane") ?? "").split(",").filter(Boolean).map(Number).filter((e) => enemies.includes(e));
+  const styleParam = params.get("style");
 
   if (hero == null && me.account_id != null) {
     // default to the hero you play most
@@ -35,14 +37,16 @@ export async function renderPlan(view, params) {
     } catch { /* no history: pick by hand */ }
   }
 
-  const go = (h_, vs) => {
+  const go = (h_, vs, ln = lane) => {
     const q = new URLSearchParams();
     if (h_ != null) q.set("hero", h_);
     if (vs.length) q.set("vs", vs.join(","));
+    const keep = ln.filter((e) => vs.includes(e));
+    if (keep.length) q.set("lane", keep.join(","));
     location.hash = `#/plan?${q}`;
   };
 
-  const picker = heroSelect(meta, playable, hero, enemies, go);
+  const picker = heroSelect(meta, playable, hero, enemies, lane, go);
   const results = h("div", { class: "plan-results" });
   const head = hero != null
     ? heroBanner(meta, hero, {
@@ -62,14 +66,14 @@ export async function renderPlan(view, params) {
     api(`/api/plan?${q}`),
     me.account_id != null ? api(`/api/players/${me.account_id}/patterns?hero_id=${hero}&limit=15`).catch(() => null) : null,
   ]);
-  results.replaceChildren(...planView(meta, plan, patterns, enemies));
+  results.replaceChildren(...planView(meta, plan, patterns, enemies, lane, styleParam));
   return null;
 }
 
 // ------------------------------------------------------------------ hero select (draft board)
 // Laid out like the game's hero select: your card, then the enemy team as tall hero cards,
 // and the roster underneath to pick from.
-function heroSelect(meta, playable, hero, enemies, go) {
+function heroSelect(meta, playable, hero, enemies, lane, go) {
   let mode = hero == null ? "you" : "enemy";
   let filter = "";
   const ids = [...playable].sort((a, b) => heroName(meta, a).localeCompare(heroName(meta, b)));
@@ -79,15 +83,19 @@ function heroSelect(meta, playable, hero, enemies, go) {
   const modes = h("div", { class: "segmented", role: "group", "aria-label": "What you're picking" });
   const search = h("input", { type: "search", placeholder: "Find a hero", "aria-label": "Find a hero", oninput: (e) => { filter = e.target.value.trim().toLowerCase(); drawRoster(); } });
 
-  const card = (id, { size = "", onClick = null, label, empty = "Pick" } = {}) => {
+  const card = (id, { size = "", onClick = null, label, empty = "Pick", inLane = false, onRemove = null } = {}) => {
     if (id == null) {
       return h("button", { class: `hcard empty ${size}`, type: "button", "aria-label": label, onclick: onClick }, h("span", {}, empty));
     }
     const hero_ = meta.heroes[id] ?? {};
-    return h("button", { class: `hcard ${size}`, type: "button", style: { "--hero": hero_.color ?? "#888" }, onclick: onClick,
-      "aria-label": label, "data-tip": label },
+    const btn = h("button", { class: `hcard ${size}${inLane ? " lane" : ""}`, type: "button", style: { "--hero": hero_.color ?? "#888" }, onclick: onClick,
+      "aria-label": label, "aria-pressed": onRemove ? String(inLane) : null, "data-tip": label },
       h("img", { class: "art", src: hero_.card ?? "", alt: "" }),
-      hero_.name_svg ? h("img", { class: "nm", src: hero_.name_svg, alt: hero_.name ?? "" }) : h("span", { class: "nm-text" }, hero_.name ?? ""));
+      hero_.name_svg ? h("img", { class: "nm", src: hero_.name_svg, alt: hero_.name ?? "" }) : h("span", { class: "nm-text" }, hero_.name ?? ""),
+      inLane ? h("span", { class: "lane-tag" }, "Your lane") : null);
+    if (!onRemove) return btn;
+    return h("div", { class: "hcard-wrap" }, btn,
+      h("button", { class: "hcard-x", type: "button", "aria-label": `Remove ${hero_.name ?? "hero"}`, "data-tip": "Remove", onclick: onRemove }, "×"));
   };
 
   const drawRow = () => {
@@ -98,11 +106,19 @@ function heroSelect(meta, playable, hero, enemies, go) {
           onClick: () => { mode = "you"; drawAll(); } })),
       h("div", { class: "draft-vs", "aria-hidden": "true" }, h("span", {}, "vs")),
       h("div", { class: "draft-side enemy" },
-        h("span", { class: "draft-label" }, "Enemy team", enemies.length ? h("button", { class: "linklike", type: "button", onclick: () => go(hero, []) }, "clear") : null),
+        h("span", { class: "draft-label" }, "Enemy team",
+          enemies.length ? h("span", { class: "draft-note" }, "click a card to mark your lane opponents") : null,
+          enemies.length ? h("button", { class: "linklike", type: "button", onclick: () => go(hero, [], []) }, "clear") : null),
         h("div", { class: "draft-enemies" }, Array.from({ length: MAX_ENEMIES }, (_, i) => {
           const id = enemies[i] ?? null;
-          return card(id, { label: id != null ? `${heroName(meta, id)}: click to remove` : "Pick an enemy",
-            onClick: id != null ? () => go(hero, enemies.filter((_, j) => j !== i)) : () => { mode = "enemy"; drawAll(); } });
+          if (id == null) return card(null, { label: "Pick an enemy", onClick: () => { mode = "enemy"; drawAll(); } });
+          const inLane = lane.includes(id);
+          return card(id, {
+            inLane,
+            label: `${heroName(meta, id)}: ${inLane ? "in your lane (click to unmark)" : "click if they're in your lane"}`,
+            onClick: () => go(hero, enemies, inLane ? lane.filter((e) => e !== id) : [...lane, id].slice(-3)),
+            onRemove: () => go(hero, enemies.filter((_, j) => j !== i), lane.filter((e) => e !== id)),
+          });
         }))));
   };
   const drawRoster = () => {
@@ -136,10 +152,14 @@ function heroSelect(meta, playable, hero, enemies, go) {
 const edgeText = (e) => `${e >= 0 ? "+" : "−"}${Math.abs(Math.round(e * 100))} pts`;
 const edgeClass = (e) => (e >= 0.02 ? "up" : e <= -0.02 ? "down" : "flat");
 
-function planView(meta, plan, patterns, enemies) {
+function planView(meta, plan, patterns, enemies, lane = [], styleParam = null) {
   if (!plan.games) return [h("p", { class: "empty" }, "No games for this hero in the data yet.")];
   const out = [];
   const best = plan.styles[0];
+  let chosen = plan.styles.find((s) => s.style === styleParam) ?? best;
+
+  // Your lane: the enemies you marked as lane opponents
+  if (lane.length) out.push(laneWindow(meta, plan, lane));
 
   // Against this team: hero win rate vs each enemy
   if (enemies.length) {
@@ -149,9 +169,9 @@ function planView(meta, plan, patterns, enemies) {
       h("div", { class: "window-body vs-row" }, enemies.map((e) => {
         const v = plan.vs_enemy.find((x) => x.enemy === e);
         const d = v ? v.win_rate - plan.win_rate : 0;
-        return h("div", { class: "vs-hero", "data-tip": v ? `${v.games} games against ${heroName(meta, e)}` : "No games against this hero" },
+        return h("div", { class: `vs-hero${lane.includes(e) ? " in-lane" : ""}`, "data-tip": v ? `${v.games} games against ${heroName(meta, e)}` : "No games against this hero" },
           h("img", { src: meta.heroes[e]?.icon ?? "", alt: "" }),
-          h("span", { class: "nm" }, heroName(meta, e)),
+          h("span", { class: "nm" }, heroName(meta, e), lane.includes(e) ? " · lane" : ""),
           h("b", {}, v ? pct(v.win_rate) : "–"),
           v && v.games >= 30 ? h("span", { class: `edge ${edgeClass(d)}` }, edgeText(d)) : h("span", { class: "edge flat" }, v ? "few games" : ""),
           v?.lane_games >= 5 ? h("span", { class: "lane small", "data-tip": `${heroName(meta, plan.hero_id)} had more souls than its lane opponents at 10:00 in ${pct(v.lane_won)} of ${v.lane_games} lanes against ${heroName(meta, e)} (${pct(plan.lane_overall?.lane_won)} in all lanes)` },
@@ -159,25 +179,43 @@ function planView(meta, plan, patterns, enemies) {
       }))));
   }
 
-  // Playstyle
-  if (best) {
-    const core = best.core ?? {};
+  // Playstyle: every style is selectable; the one ranked first against this lineup is marked
+  const styleDetail = h("div", { class: "style-detail" });
+  const numbers = h("div", {});
+  const list = h("div", { class: "style-choices", role: "radiogroup", "aria-label": "Playstyle" });
+  const select = (st) => {
+    chosen = st;
+    const q = new URLSearchParams(location.hash.split("?")[1] ?? "");
+    q.set("style", st.style);
+    history.replaceState(null, "", `#/plan?${q}`);
+    for (const b of list.children) b.setAttribute("aria-checked", String(b.dataset.style === st.style));
+    drawStyle();
+  };
+  for (const st of plan.styles) {
+    list.append(h("button", { class: "style-choice", type: "button", role: "radio", "data-style": st.style, "aria-checked": String(st === chosen), onclick: () => select(st) },
+      h("span", { class: "nm" }, st.style, st === best ? h("span", { class: "rec" }, enemies.length ? "best" : "most played") : null),
+      h("span", { class: "meta" }, `${pct(st.games / plan.games)} of games, ${pct(st.win_rate)} won`),
+      enemies.length ? h("span", { class: `edge ${edgeClass(st.edge)}` }, edgeText(st.edge)) : null));
+  }
+  const drawStyle = () => {
+    const core = chosen.core ?? {};
     const phase = (label, items) => items?.length ? h("div", { class: "phase" }, h("span", { class: "k" }, label),
       h("span", { class: "icons" }, items.slice(0, 6).map((it) => itemIcon(meta, it.item_id, `${meta.items[it.item_id]?.name ?? ""}: ${pct(it.rate)} of this style's games${it.median_s != null ? `, median ${clock(it.median_s)}` : ""}`)))) : null;
-    out.push(h("section", { class: "window" },
-      h("header", { class: "window-title" }, h("h2", {}, "Play this style"),
-        h("small", {}, enemies.length ? "Ranked by how it did against these heroes" : "Pick enemies to rank styles against them")),
-      h("div", { class: "window-body" },
-        h("div", { class: "style-pick" },
-          h("div", {},
-            h("h3", { class: "style-name" }, h("a", { href: `#/heroes/${plan.hero_id}?tab=styles` }, best.style)),
-            h("p", { class: "small", style: { color: "var(--bone-2)", margin: "0.3rem 0 0.8rem" } },
-              `${pct(best.games / plan.games)} of games, ${pct(best.win_rate)} won overall `, rateRange(best.win_rate_ci, best.games),
-              enemies.length ? `, ${edgeText(best.edge)} against this team` : "",
-              best.ability_focus?.name ? `. Most ability points into ${best.ability_focus.name}.` : ".")),
-          plan.styles.length > 1 ? h("ul", { class: "alt-styles" }, plan.styles.slice(1).map((s) =>
-            h("li", {}, h("span", {}, s.style), h("span", { class: `edge ${edgeClass(s.edge)}` }, enemies.length ? edgeText(s.edge) : pct(s.win_rate))))) : null),
-        phase("Early", core.early), phase("Mid", core.mid), phase("Late", core.late))));
+    styleDetail.replaceChildren(
+      h("h3", { class: "style-name" }, h("a", { href: `#/heroes/${plan.hero_id}?tab=styles` }, chosen.style)),
+      h("p", { class: "small", style: { color: "var(--bone-2)", margin: "0.3rem 0 0.8rem" } },
+        `${pct(chosen.games / plan.games)} of games, ${pct(chosen.win_rate)} won overall `, rateRange(chosen.win_rate_ci, chosen.games),
+        enemies.length ? `, ${edgeText(chosen.edge)} against this team` : "",
+        chosen.ability_focus?.name ? `. Most ability points into ${chosen.ability_focus.name}.` : "."),
+      phase("Early", core.early), phase("Mid", core.mid), phase("Late", core.late));
+    numbers.replaceChildren(...(chosen.plan ? [numbersWindow(chosen, plan)] : []));
+  };
+  drawStyle();
+  if (best) {
+    out.push(h("section", { class: "window style-window" },
+      h("header", { class: "window-title" }, h("h2", {}, "Playstyle"),
+        h("small", {}, enemies.length ? "Pick one; the first is ranked best against these heroes" : "Pick one; pick enemies to rank them")),
+      h("div", { class: "window-body style-pick" }, list, styleDetail)));
   }
 
   // Builds
@@ -209,25 +247,8 @@ function planView(meta, plan, patterns, enemies) {
         })) : h("p", { class: "muted small" }, "No item stands out against these heroes."))));
   }
 
-  // Game-plan numbers
-  if (best?.plan) {
-    const you = plan.you ?? { games: 0 };
-    out.push(h("section", { class: "window" },
-      h("header", { class: "window-title" }, h("h2", {}, "Numbers to aim for"),
-        h("small", {}, `Median of ${best.style} games${you.games ? `, next to your ${you.games} games on this hero` : ""}`)),
-      h("div", { class: "window-body" }, h("table", { class: "targets" },
-        h("thead", {}, h("tr", {}, h("th", {}, ""), h("th", {}, best.style), you.games ? h("th", {}, "You usually") : null)),
-        h("tbody", {}, TARGETS.filter(([k]) => best.plan[k] != null).map(([k, label, unit, lowerBetter]) => {
-          const t = best.plan[k], y = you[k];
-          let cls = "";
-          if (y != null && lowerBetter != null) {
-            const worse = lowerBetter ? y > t * 1.1 : y < t * 0.9;
-            cls = worse ? "behind" : "";
-          }
-          return h("tr", {}, h("td", {}, label), h("td", {}, h("b", {}, fmtValue(t, unit))),
-            you.games ? h("td", { class: cls }, y != null ? fmtValue(y, unit) : "–") : null);
-        }))))));
-  }
+  // Game-plan numbers follow the chosen style
+  out.push(numbers);
 
   // Reminders from your games
   const reminders = [];
@@ -251,3 +272,51 @@ function planView(meta, plan, patterns, enemies) {
   return out;
 }
 
+
+function numbersWindow(st, plan) {
+  const you = plan.you ?? { games: 0 };
+  return h("section", { class: "window" },
+    h("header", { class: "window-title" }, h("h2", {}, "Numbers to aim for"),
+      h("small", {}, `Median of ${st.style} games${you.games ? `, next to your ${you.games} games on this hero` : ""}`)),
+    h("div", { class: "window-body" }, h("table", { class: "targets" },
+      h("thead", {}, h("tr", {}, h("th", {}, ""), h("th", {}, st.style), you.games ? h("th", {}, "You usually") : null)),
+      h("tbody", {}, TARGETS.filter(([k]) => st.plan[k] != null).map(([k, label, unit, lowerBetter]) => {
+        const t = st.plan[k], y = you[k];
+        const worse = y != null && lowerBetter != null && (lowerBetter ? y > t * 1.1 : y < t * 0.9);
+        return h("tr", {}, h("td", {}, label), h("td", {}, h("b", {}, fmtValue(t, unit))),
+          you.games ? h("td", { class: worse ? "behind" : "" }, y != null ? fmtValue(y, unit) : "–") : null);
+      })))));
+}
+
+// Your lane: how laning goes against the marked opponents, and what players buy early against them
+function laneWindow(meta, plan, lane) {
+  const me = heroName(meta, plan.hero_id);
+  const body = h("div", { class: "window-body lane-cols" });
+  for (const e of lane) {
+    const v = plan.vs_enemy.find((x) => x.enemy === e) ?? {};
+    const col = h("div", { class: "lane-col" },
+      h("div", { class: "lane-head" }, h("img", { src: meta.heroes[e]?.icon ?? "", alt: "" }),
+        h("div", {}, h("b", {}, heroName(meta, e)),
+          h("small", {}, v.lane_games ? `${v.lane_games} lanes in our data` : "no lanes in our data"))),
+      v.lane_games ? h("div", { class: "lane-stats" },
+        h("span", { "data-tip": `${pct(v.lane_won)} in ${v.lane_games} lanes, pulled toward ${pct(plan.lane_overall?.lane_won)} (all lanes) because samples are small` },
+          "Lanes won", h("b", {}, pct(v.lane_won_adj))),
+        h("span", {}, "Souls vs them at 10:00", h("b", { class: (v.lane_diff ?? 0) < 0 ? "behind" : "" }, `${(v.lane_diff ?? 0) >= 0 ? "+" : "−"}${souls(Math.abs(v.lane_diff ?? 0))}`)),
+        h("span", {}, `${me} lanes overall`, h("b", {}, pct(plan.lane_overall?.lane_won)))) : null,
+      h("p", { class: "loading small" }, "Reading early items…"));
+    body.append(col);
+    api(`/api/heroes/${plan.hero_id}/lanes/${e}`).then((d) => {
+      const items = d.items.filter((i) => i.diff >= 0.04 && i.z >= 1.5 && meta.items[i.item_id]).slice(0, 4);
+      const wl = d.won_lanes;
+      const deaths = wl?.compare.find((c) => c.key === "deaths_0_10");
+      col.lastChild.replaceWith(h("div", {},
+        h("h4", { class: "mini" }, "Bought before 10:00 more often against them"),
+        items.length ? h("div", { class: "shop-row" }, items.map((i) => shopCard(meta, { item_id: i.item_id, caption: `${pct(i.rate_vs)} vs ${pct(i.rate_other)}` })))
+          : h("p", { class: "muted small" }, "Nothing stands out."),
+        deaths ? h("p", { class: "small", style: { marginTop: "0.7rem", color: "var(--bone-2)" } },
+          `In lanes won against ${heroName(meta, e)}, ${me} players died ${deaths.won.toFixed(1)} times before 10:00; in lost lanes ${deaths.lost.toFixed(1)}.`) : null));
+    }).catch(() => col.lastChild.replaceWith(h("p", { class: "muted small" }, "No lane details.")));
+  }
+  return h("section", { class: "window lane-window" },
+    h("header", { class: "window-title" }, h("h2", {}, "Your lane"), h("small", {}, "The enemies you marked as lane opponents")), body);
+}

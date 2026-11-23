@@ -44,7 +44,9 @@ export const dateTime = (s) =>
   parseTime(s).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 export const day = (s) => parseTime(s).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 
-export const TEAM_NAMES = ["Amber", "Sapphire"];
+export const TEAM_NAMES = ["Hidden King", "Archmother"];
+// the two patrons' portraits from the game files, by team
+export const TEAM_PORTRAITS = ["/assets/ui/npcs__patron_hiddenking.png", "/assets/ui/npcs__patron_archmother.png"];
 export const ZONE_VARS = {
   dead: "--z-dead",
   base: "--z-base",

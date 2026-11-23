@@ -1,5 +1,5 @@
 // Match replay: minimap with every player's position per second, inventories, zone timeline.
-import { api, clock, cssVar, dateTime, getMeta, h, heroIcon, heroName, itemIcon, souls, swatch, TEAM_NAMES, ZONE_VARS } from "../ui.js";
+import { api, clock, cssVar, dateTime, getMeta, h, heroIcon, heroName, itemIcon, souls, swatch, TEAM_NAMES, TEAM_PORTRAITS, ZONE_VARS } from "../ui.js";
 
 const SPEEDS = [1, 4, 16, 32];
 const TRAIL_S = 14;
@@ -94,7 +94,7 @@ export async function renderReplay(view, matchId, params = new URLSearchParams()
   const rows = {};
   const teamBlocks = [0, 1].map((team) => {
     const block = h("section", { class: `team-block team-${team}` },
-      h("h2", {}, TEAM_NAMES[team], h("span", { class: "result" }, m.winning_team === team ? "won" : "lost")));
+      h("h2", {}, h("img", { class: "patron", src: TEAM_PORTRAITS[team], alt: "" }), TEAM_NAMES[team], h("span", { class: "result" }, m.winning_team === team ? "won" : "lost")));
     for (const p of players.filter((pp) => pp.team === team)) {
       const r = {
         zdot: h("span", { class: "zdot" }),
@@ -149,7 +149,8 @@ export async function renderReplay(view, matchId, params = new URLSearchParams()
     shrine: ["patron", "Shrine"], patron: ["patron", "Patron"], core: ["patron", "Patron"] };
   const objBar = h("div", { class: "tl-events objs", "aria-label": "Objectives" },
     (data.objectives ?? []).filter(([, , kind]) => OBJ[kind]).map(([t, owner, kind, lane]) => h("span", {
-      class: `tl-obj team-${1 - owner}`, style: { left: `${(t / dur) * 100}%`, backgroundImage: `url("/assets/ui/npcs__${OBJ[kind][0]}.png")` },
+      class: `tl-obj team-${1 - owner}`, style: { left: `${(t / dur) * 100}%`,
+        backgroundImage: `url("${kind === "patron" || kind === "core" ? TEAM_PORTRAITS[owner] : `/assets/ui/npcs__${OBJ[kind][0]}.png`}")` },
       "data-tip": `${clock(t)} ${TEAM_NAMES[1 - owner]} destroyed ${TEAM_NAMES[owner]}'s ${OBJ[kind][1]}${lane ? ` (${lane} lane)` : ""}`,
       onclick: () => setTime(Math.max(0, t - 20)) })),
     (data.midboss ?? []).map(([t, , claimed]) => h("span", {

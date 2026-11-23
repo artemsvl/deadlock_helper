@@ -1,6 +1,6 @@
 // Post-game screen at the top of a review, like the game's end screen: result, the soul lead
 // over time, and both teams' scoreboards with final items.
-import { api, clock, cssVar, h, heroName, itemIcon, loadPlot, plotStyle, souls, soulsTag, TEAM_NAMES } from "../ui.js";
+import { api, clock, cssVar, h, heroName, itemIcon, loadPlot, plotStyle, souls, soulsTag, TEAM_NAMES, TEAM_PORTRAITS } from "../ui.js";
 
 export function postGame(meta, matchId, slot) {
   const box = h("section", { class: "window postgame" },
@@ -69,7 +69,7 @@ function content(meta, m, slot, Plot, width = 640) {
     "Above the line your team had more souls; below, the enemy did. Light bands are team fights.");
 
   const board = (team) => h("div", { class: `pg-team t${team}` },
-    h("h3", {}, `${TEAM_NAMES[team] ?? `Team ${team}`}${team === myTeam ? " (your team)" : ""}`, m.match.winning_team === team ? h("span", { class: "pg-win" }, "won") : null),
+    h("h3", {}, h("img", { class: "patron", src: TEAM_PORTRAITS[team], alt: "" }), `${TEAM_NAMES[team] ?? `Team ${team}`}${team === myTeam ? " (your team)" : ""}`, m.match.winning_team === team ? h("span", { class: "pg-win" }, "won") : null),
     h("table", { class: "pg-table" },
       h("tbody", {}, m.players.filter((p) => p.team === team).sort((a, b) => (b.net_worth ?? 0) - (a.net_worth ?? 0)).map((p) => {
         const items = finalItems(m.items[p.player_slot] ?? [], meta);

@@ -1041,3 +1041,46 @@ select, input[type="search"] { border-radius: 0; border-color: #4a443d; backgrou
 .ladder .mark.up::after { order: 2; margin-top: 0; }
 .ladder { margin-top: 2.6rem; }
 .index-card .vs.four span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* plan: lane opponents and style choices */
+.hcard-wrap { position: relative; width: 100%; max-width: 128px; }
+.hcard-x { position: absolute; top: 4px; right: 4px; z-index: 2; width: 22px; height: 22px; border: 0; padding: 0; cursor: pointer;
+  background: #000000b0; color: var(--bone); font-size: 15px; line-height: 22px; opacity: 0; transition: opacity 120ms; }
+.hcard-wrap:hover .hcard-x, .hcard-x:focus-visible { opacity: 1; }
+.hcard.lane { box-shadow: 0 0 0 3px #ffd6ec, 0 0 14px var(--neon), 0 10px 22px #000000a0; }
+.lane-tag { position: absolute; top: 6px; left: 6px; padding: 2px 8px; font-family: var(--font-display); font-weight: 700; font-size: 0.7rem;
+  text-transform: uppercase; letter-spacing: 0.06em; background: var(--strip-white); color: #1d1712;
+  -webkit-mask: var(--rough) center / 100% 100% no-repeat; mask: var(--rough) center / 100% 100% no-repeat; }
+.draft-note { text-transform: none; letter-spacing: 0; font-family: var(--font-ui); font-weight: 400; color: var(--bone-3); }
+.vs-hero.in-lane img { box-shadow: 0 0 0 2px #ffd6ec, 0 0 8px var(--neon); }
+.style-pick { grid-template-columns: minmax(0, 17rem) minmax(0, 1fr); }
+.style-choices { display: grid; gap: 4px; align-content: start; }
+.style-choice { display: grid; grid-template-columns: 1fr auto; gap: 0.1rem 0.6rem; text-align: left; cursor: pointer; padding: 0.55rem 0.7rem;
+  background: #2b2824; border: 0; border-left: 3px solid transparent; color: var(--bone-2); font: inherit; }
+.style-choice:hover { background: #36322d; color: var(--bone); }
+.style-choice[aria-checked="true"] { background: var(--strip-white); color: #1d1712; border-left-color: var(--stamp); }
+.style-choice .nm { font-weight: 600; grid-column: 1; }
+.style-choice .meta { grid-column: 1; font-size: var(--fs-xs); opacity: 0.8; }
+.style-choice .edge { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
+.style-choice[aria-checked="true"] .edge.up { color: #1f7a45; }
+.style-choice[aria-checked="true"] .edge.down { color: #b8401c; }
+.style-choice .rec { margin-left: 0.5rem; font-size: 0.68rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--stamp); }
+.lane-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 1.4rem; }
+.lane-head { display: flex; gap: 0.7rem; align-items: center; margin-bottom: 0.7rem; }
+.lane-head img { width: 44px; height: 44px; object-fit: cover; box-shadow: 0 0 0 2px #ffd6ec, 0 0 10px var(--neon); }
+.lane-head b { display: block; font-family: var(--font-display); font-size: 1.15rem; }
+.lane-head small { color: var(--bone-3); }
+.lane-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.5rem; margin-bottom: 0.9rem; font-size: var(--fs-xs); color: var(--bone-3); }
+.lane-stats b { display: block; font-family: var(--font-display); font-size: 1.25rem; color: var(--bone); }
+.lane-stats b.behind { color: #ff9a77; }
+.plan-wrap .plan-results > .lane-window { grid-column: 1 / -1; }
+@media (max-width: 700px) { .style-pick { grid-template-columns: 1fr; } }
+img.patron { width: 1.6em; height: 1.6em; object-fit: cover; object-position: top; border-radius: 50%; vertical-align: middle; margin-right: 0.45rem; box-shadow: 0 0 0 2px var(--team, var(--bone-3)); }
+.pg-team.t0 img.patron { box-shadow: 0 0 0 2px var(--amber); }
+.pg-team.t1 img.patron { box-shadow: 0 0 0 2px var(--sapphire); }
+.team-block h2::before { display: none; }
+.team-block.team-0 img.patron { box-shadow: 0 0 0 2px var(--amber); }
+.team-block.team-1 img.patron { box-shadow: 0 0 0 2px var(--sapphire); }
+.plan-wrap .plan-results > .style-window { grid-column: 1 / -1; }
+.style-window .style-pick { grid-template-columns: minmax(0, 20rem) minmax(0, 1fr); gap: 1.6rem; }
+.style-choice .rec { white-space: nowrap; }

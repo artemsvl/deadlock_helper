@@ -53,7 +53,7 @@ export async function renderPlan(view, params) {
     : h("header", { class: "banner" }, h("div", { class: "banner-grid" }, h("span"),
       h("div", {}, h("h1", {}, "Plan a game"), h("p", { class: "lede" }, "Pick your hero and the enemy team during hero select or the loading screen."))));
 
-  view.replaceChildren(head, h("div", { class: "plan-layout" }, picker, results));
+  view.replaceChildren(head, h("div", { class: "plan-wrap" }, picker, results));
   if (hero == null) return null;
 
   results.append(h("p", { class: "loading" }, "Looking up games against this lineup…"));
@@ -66,43 +66,70 @@ export async function renderPlan(view, params) {
   return null;
 }
 
-// ------------------------------------------------------------------ hero select
+// ------------------------------------------------------------------ hero select (draft board)
+// Laid out like the game's hero select: your card, then the enemy team as tall hero cards,
+// and the roster underneath to pick from.
 function heroSelect(meta, playable, hero, enemies, go) {
   let mode = hero == null ? "you" : "enemy";
+  let filter = "";
   const ids = [...playable].sort((a, b) => heroName(meta, a).localeCompare(heroName(meta, b)));
-  const slotsYou = h("div", { class: "pick-slots" });
-  const slotsEnemy = h("div", { class: "pick-slots" });
-  const grid = h("div", { class: "pick-grid" });
-  const hint = h("p", { class: "small muted", style: { margin: "0.2rem 0 0.7rem" } });
+  const row = h("div", { class: "draft-row" });
+  const roster = h("div", { class: "roster" });
+  const hint = h("p", { class: "small muted draft-hint" });
+  const modes = h("div", { class: "segmented", role: "group", "aria-label": "What you're picking" });
+  const search = h("input", { type: "search", placeholder: "Find a hero", "aria-label": "Find a hero", oninput: (e) => { filter = e.target.value.trim().toLowerCase(); drawRoster(); } });
 
-  const slot = (id, onClear, label) => id != null
-    ? h("button", { class: "pick-slot filled", type: "button", "data-tip": `${heroName(meta, id)}: click to remove`, onclick: onClear, "aria-label": `Remove ${heroName(meta, id)}` },
-      h("img", { src: meta.heroes[id]?.icon ?? "", alt: "" }))
-    : h("span", { class: "pick-slot", "aria-label": label });
+  const card = (id, { size = "", onClick = null, label, empty = "Pick" } = {}) => {
+    if (id == null) {
+      return h("button", { class: `hcard empty ${size}`, type: "button", "aria-label": label, onclick: onClick }, h("span", {}, empty));
+    }
+    const hero_ = meta.heroes[id] ?? {};
+    return h("button", { class: `hcard ${size}`, type: "button", style: { "--hero": hero_.color ?? "#888" }, onclick: onClick,
+      "aria-label": label, "data-tip": label },
+      h("img", { class: "art", src: hero_.card ?? "", alt: "" }),
+      hero_.name_svg ? h("img", { class: "nm", src: hero_.name_svg, alt: hero_.name ?? "" }) : h("span", { class: "nm-text" }, hero_.name ?? ""));
+  };
 
-  const draw = () => {
-    slotsYou.replaceChildren(
-      h("span", { class: "pick-label" }, "You"),
-      slot(hero, () => go(null, enemies), "Your hero: empty"),
-      h("button", { class: `chip${mode === "you" ? " on" : ""}`, type: "button", onclick: () => { mode = "you"; draw(); } }, "Change"));
-    slotsEnemy.replaceChildren(
-      h("span", { class: "pick-label" }, "Enemies"),
-      ...Array.from({ length: MAX_ENEMIES }, (_, i) => slot(enemies[i] ?? null, () => go(hero, enemies.filter((_, j) => j !== i)), "Enemy: empty")),
-      enemies.length ? h("button", { class: "chip", type: "button", onclick: () => go(hero, []) }, "Clear") : null);
-    hint.textContent = mode === "you" ? "Click your hero." : enemies.length >= MAX_ENEMIES ? "Enemy team is full. Click a slot to remove a hero." : "Click the enemy heroes. You can plan with only some of them.";
-    grid.replaceChildren(...ids.map((id) => {
+  const drawRow = () => {
+    row.replaceChildren(
+      h("div", { class: "draft-side you" },
+        h("span", { class: "draft-label" }, "You"),
+        card(hero, { size: "big", label: hero != null ? `${heroName(meta, hero)}: click to change` : "Pick your hero", empty: "Pick your hero",
+          onClick: () => { mode = "you"; drawAll(); } })),
+      h("div", { class: "draft-vs", "aria-hidden": "true" }, h("span", {}, "vs")),
+      h("div", { class: "draft-side enemy" },
+        h("span", { class: "draft-label" }, "Enemy team", enemies.length ? h("button", { class: "linklike", type: "button", onclick: () => go(hero, []) }, "clear") : null),
+        h("div", { class: "draft-enemies" }, Array.from({ length: MAX_ENEMIES }, (_, i) => {
+          const id = enemies[i] ?? null;
+          return card(id, { label: id != null ? `${heroName(meta, id)}: click to remove` : "Pick an enemy",
+            onClick: id != null ? () => go(hero, enemies.filter((_, j) => j !== i)) : () => { mode = "enemy"; drawAll(); } });
+        }))));
+  };
+  const drawRoster = () => {
+    roster.replaceChildren(...ids.filter((id) => !filter || heroName(meta, id).toLowerCase().includes(filter)).map((id) => {
       const taken = id === hero || enemies.includes(id);
+      const hero_ = meta.heroes[id] ?? {};
       return h("button", {
         class: `pick${taken ? " taken" : ""}`, type: "button", disabled: taken || (mode === "enemy" && enemies.length >= MAX_ENEMIES),
-        "data-tip": heroName(meta, id), "aria-label": heroName(meta, id),
+        "data-tip": heroName(meta, id), "aria-label": heroName(meta, id), style: { "--hero": hero_.color ?? "#888" },
         onclick: () => (mode === "you" ? go(id, enemies) : go(hero, [...enemies, id])),
-      }, h("img", { src: meta.heroes[id]?.icon ?? "", alt: "", loading: "lazy" }));
+      }, h("img", { src: hero_.icon ?? "", alt: "", loading: "lazy" }));
     }));
   };
-  draw();
-  return h("section", { class: "window pick-window" },
+  const drawAll = () => {
+    modes.replaceChildren(
+      h("button", { type: "button", "aria-pressed": String(mode === "you"), onclick: () => { mode = "you"; drawAll(); } }, "Your hero"),
+      h("button", { type: "button", "aria-pressed": String(mode === "enemy"), onclick: () => { mode = "enemy"; drawAll(); } }, "Enemy team"));
+    hint.textContent = mode === "you" ? "Click your hero in the roster." :
+      enemies.length >= MAX_ENEMIES ? "The enemy team is full. Click an enemy card to remove it." : "Click the enemy heroes. You can plan with only some of them.";
+    drawRow();
+    drawRoster();
+  };
+  drawAll();
+  return h("section", { class: "window draft" },
     h("header", { class: "window-title" }, h("h2", {}, "Hero select")),
-    h("div", { class: "window-body" }, slotsYou, slotsEnemy, hint, grid));
+    h("div", { class: "window-body" }, row,
+      h("div", { class: "roster-bar" }, modes, search, hint), roster));
 }
 
 // ------------------------------------------------------------------ results
@@ -214,9 +241,9 @@ function planView(meta, plan, patterns, enemies) {
   if (d?.alone_share >= 0.35) reminders.push(`${pct(d.alone_share)} of your deaths on this hero happen with no teammate nearby. Group up before going into the enemy half.`);
   if (patterns?.spirit_damage_no_resist_games) reminders.push(`In ${patterns.spirit_damage_no_resist_games} of your games on this hero most damage you took was spirit and you bought no spirit resist.`);
   if (reminders.length) {
-    out.push(h("section", { class: "window" },
-      h("header", { class: "window-title" }, h("h2", {}, "From your games")),
-      h("ul", { class: "window-body habit-list", style: { margin: 0 } }, reminders.map((r) => h("li", {}, r)))));
+    out.push(h("section", { class: "paper lined", style: { "--tilt": "-0.4deg", marginTop: "0.8rem" } },
+      h("h2", { style: { fontSize: "1.15rem", textTransform: "uppercase", letterSpacing: "0.05em", marginBottom: "0.6rem" } }, "From your games"),
+      h("ul", { class: "habit-list", style: { margin: 0 } }, reminders.map((r) => h("li", {}, r)))));
   }
 
   out.push(h("p", { class: "small muted", style: { marginTop: "0.4rem" } },

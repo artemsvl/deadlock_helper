@@ -1,5 +1,5 @@
 // Home: your recent games, what keeps happening across them, and a training plan.
-import { api, claudeBlock, clock, fmtValue, getMeta, h, heroName, heroVars, nameArt, ordinal, pct, souls, stamp, tabs } from "../ui.js";
+import { api, claudeBlock, clock, fmtValue, getMeta, h, heroName, heroVars, nameArt, ordinal, pct, soulsTag, stamp, tabs } from "../ui.js";
 import { renderProgress } from "./progress.js";
 
 const HOME_TABS = [["overview", "What keeps happening"], ["progress", "Progress"], ["games", "Games"]];
@@ -99,7 +99,7 @@ function ticket(meta, m, account) {
     h("span", { class: "info" },
       stamp(m.won ? "Won" : "Lost", { won: m.won }),
       h("span", { class: "big" }, `${m.kills}/${m.deaths}/${m.assists}`),
-      h("span", { class: "big hide-sm" }, `${souls(m.net_worth)}`, h("span", { class: "muted small" }, " souls")),
+      h("span", { class: "big hide-sm" }, soulsTag(m.net_worth)),
       h("span", { class: "muted hide-sm" }, m.duration_s ? clock(m.duration_s) : ""),
       h("span", { class: "when hide-sm" }, fmtDate(m.start_time)),
       h("span", { class: "go" },
@@ -120,27 +120,29 @@ function patternsView(p, account, q) {
   const heading = h("h2", { style: { marginBottom: "1.4rem" } },
     p.enough ? `What keeps happening in your last ${p.games} games` : "Play a few more games for patterns to show");
 
-  const issues = (p.recurring_distinct ?? p.recurring ?? []).slice(0, 3).map((m) => {
+  const recurring = p.recurring_distinct ?? p.recurring ?? [];
+  const tilts = ["-1.4deg", "0.9deg", "-0.5deg", "1.2deg"];
+  const issues = recurring.slice(0, 3).map((m, i) => {
     const l = lobby[m.key];
-    return h("article", { class: "window issue" },
-      h("header", { class: "window-title" }, h("h3", {}, m.label)),
-      h("div", { class: "window-body" },
-        h("div", { class: "count" }, `${m.flagged}`, h("small", {}, ` of ${m.games} games`)),
-        h("div", { class: "vs" },
-          h("span", {}, "You", h("b", {}, fmtValue(m.typical_value, m.unit))),
-          h("span", { "data-tip": "Median of players at your level: recent games of the people you get matched with" }, "Your level",
-            h("b", {}, m.peer_benchmark != null ? fmtValue(m.peer_benchmark, m.unit) : "–")),
-          h("span", {}, "Top players", h("b", {}, fmtValue(m.benchmark, m.unit)))),
-        h("p", { class: "why" }, [
-          l ? `Usually ${ordinal(Math.round(l.median_rank))} of 12 in your games.` : "",
-          m.why ? `Why it matters: ${m.why}.` : "", trendText(m.trend)].filter(Boolean).join(" "))));
+    return h("article", { class: "index-card", style: { "--tilt": tilts[i % tilts.length] } },
+      h("div", { class: "count" }, `${m.flagged}`, h("small", {}, ` of ${m.games} games`)),
+      h("h3", {}, m.label),
+      h("div", { class: "vs" },
+        h("span", {}, "You", h("b", {}, fmtValue(m.typical_value, m.unit))),
+        h("span", { "data-tip": "Median of players at your level: recent games of the people you get matched with" }, "Your level",
+          h("b", {}, m.peer_benchmark != null ? fmtValue(m.peer_benchmark, m.unit) : "–")),
+        h("span", {}, "Top players", h("b", {}, fmtValue(m.benchmark, m.unit)))),
+      h("p", { class: "why" }, [
+        l ? `Usually ${ordinal(Math.round(l.median_rank))} of 12 in your games.` : "",
+        m.why ? `Why it matters: ${m.why}.` : "", trendText(m.trend)].filter(Boolean).join(" ")),
+      gameDots(m));
   });
   const strengths = (p.strengths ?? []).slice(0, 1).map((m) =>
-    h("article", { class: "window issue good" },
-      h("header", { class: "window-title" }, h("h3", {}, `Strength: ${m.label}`)),
-      h("div", { class: "window-body" },
-        h("div", { class: "count" }, `${m.strong}`, h("small", {}, ` of ${m.games} games`)),
-        h("p", { class: "why" }, `Better than most top players: you ${fmtValue(m.typical_value, m.unit)}, top players ${fmtValue(m.benchmark, m.unit)}. Keep it up.`))));
+    h("article", { class: "index-card good", style: { "--tilt": tilts[3] } },
+      h("div", { class: "count" }, `${m.strong}`, h("small", {}, ` of ${m.games} games`)),
+      h("h3", {}, `Keep it up: ${m.label.toLowerCase()}`),
+      h("p", { class: "why" }, `Better than most top players: you ${fmtValue(m.typical_value, m.unit)}, top players ${fmtValue(m.benchmark, m.unit)}.`)));
+  const focus = recurring.length ? focusCard(recurring[0]) : null;
 
   const d = p.deaths ?? {};
   const folders = h("div", { class: "folders" },
@@ -169,5 +171,63 @@ function patternsView(p, account, q) {
       buttonLabel: "Write my training plan", waitText: "Writing your plan, usually 20–40 seconds…",
       footer: "Written by Claude from your numbers.",
     }));
-  return [h("section", { class: "section", style: { marginTop: 0 } }, heading, h("div", { class: "cards" }, issues, strengths), folders), plan];
+  return [focus, h("section", { class: "section", style: { marginTop: 0 } }, heading, h("div", { class: "cards" }, issues, strengths), folders), plan];
+}
+
+// ------------------------------------------------------------------ next-game focus
+// One concrete thing to do differently, per measure (shown when that measure is the top gap).
+const TIPS = {
+  nw_10: "Last-hit every trooper and shoot the orb as it rises, before the enemy can deny it. Stay on your wave until about 6:00 unless it's pushed into their Guardian.",
+  nw_20: "After lane, keep a wave and a camp on your path: clear your wave, take the nearest jungle camp, then meet the next wave instead of walking empty.",
+  souls_per_min: "Never walk across the map empty-handed: every rotation should pass through a wave or a jungle camp.",
+  last_hit_rate_10: "Shoot a trooper only when your shot kills it, then shoot the orb. Don't take a trade that costs you a wave.",
+  lane_nw_diff_10: "Win the wave before the trade: secure your orbs, deny theirs, and buy sustain early if you're losing trades.",
+  deaths_0_10: "Before 10:00, back off as soon as your lane partner leaves or an enemy laner disappears from the map.",
+  deaths_10_20: "In mid game, push only the lane closest to your team, and leave when two enemies go missing.",
+  time_dead_share: "Respawn timers grow every minute. After 20:00, take fights only with a teammate next to you.",
+  deaths_isolated: "Before pushing past the middle of the map, look at the minimap: if two or more enemies are missing, play next to a teammate.",
+  deaths_outnumbered: "Count heroes before you commit. If they show more than you have nearby, fall back to your Guardian.",
+  souls_lost_on_death: "Spend your souls before you take a fight, so less of them is lost when you die.",
+  objective_presence: "When your team pushes a Guardian or Walker, be there. Check the minimap after every wave and join the push nearest to you.",
+  teamfight_presence: "Arrive at mid-boss and Walker fights before they start, together with your team.",
+  teamfight_first_deaths: "Let your frontline go first. Start fights from behind a teammate and keep your escape for when you're focused.",
+  midboss_presence: "When the mid-boss is being hit, rotate to it: the Rejuvenator decides the next fight.",
+  first_3200_s: "Pick your first 3.2k item before the game and don't buy small items on the way to it.",
+  first_6400_s: "Once your core is done, save for one big item instead of several small ones.",
+  hero_damage_per_min: "Shoot heroes more: poke the enemy laner whenever they walk up to last-hit, and join fights near your lane.",
+  kill_participation: "Fights happen near objectives. Rotate to them so you share the kill souls.",
+};
+const LOWER_IS_BETTER = /death|dead|lost|first_3200|first_6400|unspent/;
+
+function gameDots(m) {
+  const games = (m.per_game ?? []).slice(0, 10).reverse();  // oldest to newest
+  if (!games.length) return null;
+  const lower = LOWER_IS_BETTER.test(m.key);
+  const ok = (g) => g.peer_median == null ? g.verdict !== "improve" : (lower ? g.value <= g.peer_median : g.value >= g.peer_median);
+  return h("div", { class: "trend-line" },
+    h("div", { class: "dots", "aria-label": `Last ${games.length} games, oldest first: green means at or better than players at your level` },
+      games.map((g) => h("i", { class: ok(g) ? "ok" : "bad", "data-tip": `${fmtValue(g.value, m.unit)} (your level ${fmtValue(g.peer_median, m.unit)})` }))),
+    h("span", {}, "last games, oldest first"));
+}
+
+function focusCard(m) {
+  const lower = LOWER_IS_BETTER.test(m.key);
+  const points = [["You", m.typical_value, "you"], ["Your level", m.peer_benchmark, ""], ["Top players", m.benchmark, ""]].filter((x) => x[1] != null);
+  const vals = points.map((x) => x[1]);
+  let lo = Math.min(...vals), hi = Math.max(...vals);
+  const pad = (hi - lo) * 0.12 || Math.abs(hi) * 0.1 || 1;
+  lo -= pad; hi += pad;
+  const pos = (v) => { const t = (v - lo) / (hi - lo); return `${Math.round((lower ? 1 - t : t) * 1000) / 10}%`; };
+  return h("section", { class: "paper two-tapes focus" },
+    h("div", {},
+      stamp("Next game"),
+      h("h2", {}, m.label),
+      h("p", { class: "tip" }, TIPS[m.key] ?? (m.why ? `Why it matters: ${m.why}.` : "Bring this closer to players at your level.")),
+      h("div", { class: "games" }, gameDots(m) ?? null)),
+    h("div", {},
+      h("div", { class: "ladder", role: "img", "aria-label": points.map((x) => `${x[0]} ${fmtValue(x[1], m.unit)}`).join(", ") },
+        h("span", { class: "track" }),
+        points.map(([label, v, cls]) => h("span", { class: `mark ${cls}`, style: { left: pos(v) } }, h("b", {}, fmtValue(v, m.unit)), label))),
+      h("p", { class: "small", style: { marginTop: "1.6rem", color: "var(--paper-mute)" } },
+        `Below top players in ${m.flagged} of your last ${m.games} games. Aim for your level first.`)));
 }

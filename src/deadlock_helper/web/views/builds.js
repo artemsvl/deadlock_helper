@@ -20,7 +20,7 @@ export async function renderBuild(view, buildId) {
       h("span", {}, h("b", {}, pct(b.win_rate)), " won")),
   });
 
-  const stages = h("section", { class: "window" },
+  const stages = h("section", { class: "window parchment" },
     h("header", { class: "window-title" }, h("h2", {}, "Item build"),
       h("small", {}, "Bar under each card: share of this build's players who bought it")),
     b.categories.map((c, i) => h("div", { class: "bstage" },

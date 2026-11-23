@@ -72,7 +72,8 @@ export function heroIcon(meta, id, { team = null, small = false, tip = null } = 
 export function itemIcon(meta, id, tip = null) {
   const item = meta.items[id];
   const name = item?.name ?? `Item ${id}`;
-  return h("img", { class: "item-icon", src: item?.icon ?? "", alt: name, "data-tip": tip ?? name, loading: "lazy" });
+  return h("img", { class: "item-icon", src: item?.icon ?? "", alt: name, "data-item": id, "data-tip": tip ?? name,
+    "data-tip-extra": tip && tip !== name ? tip.replace(`${name}: `, "") : null, loading: "lazy" });
 }
 
 export function swatch(color) {
@@ -127,9 +128,35 @@ export function sortableTable(columns, rows, { sortKey, desc = true, onRowClick 
 
 // One tooltip for every element with data-tip.
 const tooltip = () => document.getElementById("tooltip");
+let metaCache = null;
+getMeta().then((m) => { metaCache = m; }).catch(() => {});
+const SECTION_NAMES = { innate: "", passive: "Passive", active: "Active", activation: "Active" };
+
+// Game-style item tooltip: brush-stroke header in the item's category colour, then each
+// section's description and stat lines.
+function itemTip(id, extra) {
+  const item = metaCache?.items?.[id];
+  if (!item) return null;
+  const cat = item.slot ?? "weapon";
+  const node = h("div", { class: `itip cat-${cat}` },
+    h("div", { class: "itip-head" },
+      h("img", { src: item.icon ?? "", alt: "" }),
+      h("div", {}, h("b", {}, item.name ?? ""), h("small", {}, `Tier ${item.tier ?? "?"} ${cat}`)),
+      item.cost ? h("span", { class: "souls" }, item.cost.toLocaleString()) : null),
+    (item.tip?.sections ?? []).map((sec) => h("div", { class: `itip-sec ${sec.type}` },
+      SECTION_NAMES[sec.type] ? h("div", { class: "itip-type" }, SECTION_NAMES[sec.type]) : null,
+      sec.important.length ? h("div", { class: "itip-imp" }, sec.important.map(([v, l]) => h("span", {}, h("b", {}, v), l))) : null,
+      sec.text ? h("p", {}, sec.text) : null,
+      sec.stats.length ? h("ul", {}, sec.stats.map(([v, l]) => h("li", {}, h("b", {}, v), " ", l))) : null)),
+    extra ? h("div", { class: "itip-extra" }, extra) : null);
+  return node;
+}
+
 function showTip(target, x, y) {
   const tip = tooltip();
-  tip.textContent = target.getAttribute("data-tip");
+  const rich = target.hasAttribute("data-item") ? itemTip(target.getAttribute("data-item"), target.getAttribute("data-tip-extra")) : null;
+  if (rich) { tip.classList.add("rich"); tip.replaceChildren(rich); }
+  else { tip.classList.remove("rich"); tip.textContent = target.getAttribute("data-tip"); }
   tip.hidden = false;
   const pad = 12;
   const { width, height } = tip.getBoundingClientRect();
@@ -138,12 +165,12 @@ function showTip(target, x, y) {
 }
 export function hideTip() { tooltip().hidden = true; }
 document.addEventListener("pointermove", (e) => {
-  const t = e.target.closest?.("[data-tip]");
+  const t = e.target.closest?.("[data-tip], [data-item]");
   if (t) showTip(t, e.clientX, e.clientY);
   else hideTip();
 });
 document.addEventListener("focusin", (e) => {
-  const t = e.target.closest?.("[data-tip]");
+  const t = e.target.closest?.("[data-tip], [data-item]");
   if (t) { const r = t.getBoundingClientRect(); showTip(t, r.left, r.bottom); }
 });
 document.addEventListener("focusout", hideTip);
@@ -261,7 +288,12 @@ export function claudeBlock({ text, available, url, matchId = null, intro, butto
   if (text) show(text);
   else if (available) body.replaceChildren(h("p", { style: { marginBottom: "0.8rem" } }, intro), button(buttonLabel, false));
   else body.replaceChildren(h("p", {}, "Add ANTHROPIC_API_KEY to .env and restart the server to get this written by Claude."));
-  return note;
+  return h("div", { class: "note-wrap" }, note);
+}
+
+// Souls with the game's price glyph, in gold.
+export function soulsTag(v, suffix = "") {
+  return h("span", { class: "souls" }, `${souls(v)}${suffix}`);
 }
 
 // ------------------------------------------------------------------ hero theming
@@ -304,7 +336,9 @@ export function shopCard(meta, it) {
     it.bought != null ? `${pct(it.bought)} of this build's players bought it${it.median_s != null ? `, median ${clock(it.median_s)}` : ""}` : null,
     it.note ? `Author: ${it.note}` : null, it.tip ?? null].filter(Boolean).join("\n");
   const tier = Math.min(Math.max(item.tier ?? 1, 1), 4);
-  return h("div", { class: `shop-card cat-${item.slot ?? "weapon"} tier-${tier}${it.note ? " noted" : ""}`, style: { "--backer": `url("${backer(item.slot, tier)}")` }, "data-tip": tip },
+  const extra = tip.split("\n").slice(1).join("\n");
+  return h("div", { class: `shop-card cat-${item.slot ?? "weapon"} tier-${tier}${it.note ? " noted" : ""}`, style: { "--backer": `url("${backer(item.slot, tier)}")` },
+    "data-item": it.item_id, "data-tip": tip, "data-tip-extra": extra || null, tabindex: 0 },
     item.cost ? h("span", { class: "cost" }, item.cost.toLocaleString()) : null,
     h("img", { src: item.icon ?? "", alt: "", loading: "lazy" }),
     h("span", { class: "nm" }, item.name ?? ""),

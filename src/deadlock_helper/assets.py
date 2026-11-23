@@ -97,7 +97,13 @@ UI_FONTS = ["retaildemo-medium.otf", "retaildemo-semibold.otf", "retaildemo-bold
             "retailtextdemo-regular.otf", "retailtextdemo-bold.otf"]
 UI_IMAGES = ["main_menu/background_nyc_cityscape_bw.png", "main_menu/graphic_cityscape.png", "main_menu/grain.png",
              "hud/ability_point_indicator.png", "hud/ability_point_indicator_active.png", "hud/ability_upgrade_check.png",
-             "shop/card_backer.png"] + [
+             "shop/card_backer.png", "shop/catalog/price_currency.png",
+             "main_menu/slate_texture.png", "main_menu/text_speckle_mask_main.png", "main_menu/pick_screen/temp/linebreak.png",
+             "main_menu/hero_release_vote/text_backer_box_small.png", "main_menu/hero_release_vote/text_backer_box.png",
+             "main_menu/recommend_bg.png", "main_menu/hideout/play_sigil_backer.svg",
+             "shop/catalog/catalog_shop_generic_bg.png", "shop/catalog/catalog_shop_builds_bg.png"] + [
+    f"shop/catalog/catalog_tooltip_{part}_{cat}.png" for part in ("header", "bg") for cat in ("weapon", "vitality", "spirit")
+] + [
     f"shop/catalog/cards/card_backer_{cat}_t{t}.png" for cat in ("weapon", "vitality", "spirit") for t in (1, 2, 3, 4)
 ] + [f"tooltips/items/tooltip_backer_{cat}.png" for cat in ("weapon", "vitality", "spirit")]
 

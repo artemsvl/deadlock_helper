@@ -1,5 +1,6 @@
 // Match review: your game vs leaderboard players on the same hero and playstyle.
-import { api, claudeBlock, clock, dateTime, fmtValue, getMeta, h, heroBanner, itemIcon, ordinal, pbar, pct, souls, stamp, tabs } from "../ui.js";
+import { postGame } from "./postgame.js";
+import { api, claudeBlock, clock, dateTime, fmtValue, getMeta, h, heroBanner, itemIcon, ordinal, pbar, pct, souls, soulsTag, stamp, tabs } from "../ui.js";
 
 const ZONE_LABEL = {
   lane_own: "own lane", lane_other: "other lane", jungle_own: "own jungle", jungle_enemy: "enemy jungle",
@@ -19,7 +20,7 @@ export async function renderReview(view, matchId, accountId, params) {
     after: h("div", { class: "sub" },
       stamp(r.match.won ? "Won" : "Lost", { won: r.match.won }),
       h("span", {}, h("b", {}, `${p.kills}/${p.deaths}/${p.assists}`), " K/D/A"),
-      h("span", {}, h("b", {}, souls(p.net_worth)), " souls"),
+      h("span", {}, h("b", {}, soulsTag(p.net_worth))),
       h("span", {}, h("b", {}, clock(r.match.duration_s)), " long"),
       p.lane ? h("span", {}, h("b", {}, p.lane), " lane") : null,
       h("span", {}, dateTime(r.match.start_time)),
@@ -71,7 +72,7 @@ function summaryPane(r, meta, matchId, accountId) {
     r.lobby.lane_opponents?.length ? h("p", { class: "small muted", style: { marginTop: "0.8rem" } },
       `Lane opponents at 10:00: ${r.lobby.lane_opponents.map((o) => `${o.hero} ${souls(o.nw_10)}`).join(", ")}; you ${souls(byKey.nw_10?.value)}.`) : null) : null;
 
-  return h("div", {}, olderNote(r, meta), context, h("div", { class: "split" }, written, h("div", {}, gapList, lobby)));
+  return h("div", {}, olderNote(r, meta), postGame(meta, matchId, r.player.slot), context, h("div", { class: "split" }, written, h("div", {}, gapList, lobby)));
 }
 
 const FIGHT_STATUS = {

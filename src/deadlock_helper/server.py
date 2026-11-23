@@ -25,6 +25,7 @@ from .extract import extract_match
 from .geometry import ZONE_TO_DISPLAY, MapGeometry
 from .matchdata import load_or_fetch
 from .review import build_review
+from .tooltips import item_tooltip
 
 WEB_DIR = Path(__file__).parent / "web"
 REVIEW_FORMAT = 5  # bump when review/playstyle logic changes so cached reviews are rebuilt
@@ -58,6 +59,7 @@ def build_meta(paths: Paths, geom: MapGeometry) -> dict[str, Any]:
             "tier": i.get("item_tier"),
             "cost": i.get("cost"),
             "icon": i.get("shop_image_webp") or i.get("shop_image") or i.get("image_webp") or i.get("image"),
+            "tip": item_tooltip(i),
         }
         for i in raw_items
         if i.get("type") == "upgrade"

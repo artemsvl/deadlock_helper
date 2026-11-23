@@ -83,3 +83,11 @@ def test_format_match(tables):
     heroes = tables["players"]["hero_name"].to_list()
     assert all((h or "?")[:13] in text for h in heroes)  # the fixture was extracted without hero names
     assert text.count("Team ") == 2 and "#/match/" in text
+
+
+def test_sources_table(tables):
+    src = tables["sources"]
+    assert set(src["stat"].unique()) <= {"damage", "healing", "heal_prevented", "self_healing", "crowd_control", "mitigation"}
+    stun = src.filter((pl.col("source") == "Citadel_Graph_CrowdControl_Stun") & (pl.col("dealer_slot") == 7) & (pl.col("target_slot") == 4))
+    assert stun["value"].to_list() == [15031]  # Victor stunned Calico for ~15 s
+    assert src.filter(pl.col("source") == "Citadel_Graph_Mitigation_SpiritResist").height > 50

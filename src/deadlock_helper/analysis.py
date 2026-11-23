@@ -33,7 +33,28 @@ REFERENCE_MIN_LB = 4  # benchmark matches: at least this many leaderboard player
 MIN_REFERENCE_GAMES = 40
 MIN_PEER_GAMES = 30
 PLAN_PRIOR_GAMES = 20  # per-enemy win rates are shrunk toward the style's overall rate with this weight
+BUILD_TIMELINE_MIN_GAMES = 12  # a build gets purchase timelines once this many of its games are in the data
 PLAN_PRIOR_STYLE = 60  # a style's / build's overall win rate is shrunk toward the hero's with this weight
+
+
+ACTIVITY_PHASES = (("0_10", 0, 10), ("10_20", 10, 20), ("20_plus", 20, 10_000))
+
+
+def activity_shares(am: pl.DataFrame) -> pl.DataFrame:
+    """Per (match, player, phase): share of the phase's seconds in each activity, and share of alive time grouped."""
+    from .activity import ACTIVITIES
+
+    cols = [f"a_{a}" for a in ACTIVITIES]
+    phase = pl.lit(ACTIVITY_PHASES[-1][0])
+    for name, _, hi in reversed(ACTIVITY_PHASES[:-1]):
+        phase = pl.when(pl.col("minute") < hi).then(pl.lit(name)).otherwise(phase)
+    agg = (am.with_columns(phase=phase).group_by("match_id", "player_slot", "phase")
+           .agg([pl.col(c).cast(pl.Int32).sum() for c in cols + ["grouped"]]))
+    total = pl.sum_horizontal(cols)
+    alive = total - pl.col("a_dead")
+    return agg.with_columns([(pl.col(c) / total).alias(c[2:]) for c in cols]
+                            + [pl.when(alive > 0).then(pl.col("grouped") / alive).alias("grouped_share"), total.alias("seconds")]
+                            ).drop(cols + ["grouped"])
 
 
 def benchmark_since(paths: Paths):
@@ -75,7 +96,12 @@ class Dataset:
 
     def _parts(self) -> tuple[str, ...]:
         d: Path = self.paths.table_dir("matches")
-        return tuple(sorted(p.name for p in d.glob("part-*.parquet"))) if d.exists() else ()
+        if not d.exists():
+            return ()
+        # tables backfilled later (build.BACKFILL) change the data without new match parts
+        extra = tuple(f"{t}:{len(list(self.paths.table_dir(t).glob('part-*.parquet')))}"
+                      for t in ("sources", "activity_minutes", "player_extra") if self.paths.table_dir(t).exists())
+        return tuple(sorted(p.name for p in d.glob("part-*.parquet"))) + extra
 
     def refresh(self) -> None:
         peers = self.paths.root / "peers.json"
@@ -84,11 +110,15 @@ class Dataset:
             return
         self._version = version
         self._styles = {}
+        self._counterplay = None
+        self._invest = None
+        self._top_players: dict[int, dict[str, Any]] = {}
         if not version:
             self.matches = pl.DataFrame()
             self.players = pl.DataFrame()
             self.purchases = pl.DataFrame()
             self.zone_minutes = pl.DataFrame()
+            self.activity_minutes = pl.DataFrame()
             self.features = pl.DataFrame()
             self.peer_features = pl.DataFrame()
             self._tier_cache = {}
@@ -112,6 +142,11 @@ class Dataset:
             .collect()
             .join(reference, on="match_id")
         )
+        am_dir = p.table_dir("activity_minutes")
+        self.activity_minutes = (
+            scan(p, "activity_minutes").filter(pl.col("minute") < MAX_CURVE_MINUTE).collect().join(reference, on="match_id")
+            if am_dir.exists() and any(am_dir.glob("*.parquet")) else pl.DataFrame()
+        )
         self.zone_minutes = (
             scan(p, "zone_minutes").filter(pl.col("minute") < MAX_CURVE_MINUTE).collect().join(reference, on="match_id")
         )
@@ -125,6 +160,9 @@ class Dataset:
             )
         else:
             self.features = pl.DataFrame()
+        pe = p.table_dir("player_extra")
+        if not self.features.is_empty() and pe.exists() and any(pe.glob("*.parquet")):
+            self.features = self.features.join(scan(p, "player_extra").collect(), on=["match_id", "player_slot"], how="left")
         self.peer_features = self._load_peer_features()
         self._tier_cache = {}
         self._level_cache = {}
@@ -241,6 +279,8 @@ class Dataset:
             **stats,
             "lanes": {r["lane_name"] or "unknown": r["len"] for r in lanes.to_dicts()},
             "curve": self._curve(hp),
+            "activity_curve": self._activity_curve(hp),
+            "invest": self.invest_overview(hp),
             "items": self._items(hp),
             "opponents": self._opponents(hp),
         }
@@ -262,6 +302,29 @@ class Dataset:
             for r in agg.to_dicts()
             for z in DISPLAY_ZONES
         ]
+
+    def _activity_curve(self, hp: pl.DataFrame) -> list[dict[str, Any]]:
+        """Share of each minute spent in each activity (activity.py), over this hero's games."""
+        from .activity import ACTIVITIES
+
+        if self.activity_minutes.is_empty():
+            return []
+        am = self.activity_minutes.join(hp.select("match_id", "player_slot"), on=["match_id", "player_slot"])
+        if am.is_empty():
+            return []
+        cols = [f"a_{a}" for a in ACTIVITIES]
+        agg = am.group_by("minute").agg([pl.col(c).cast(pl.Int64).sum() for c in cols] + [pl.len().alias("n")])
+        agg = agg.filter(pl.col("n") >= max(self.min_curve_games, int(0.2 * hp.height))).sort("minute")
+        total = pl.sum_horizontal(cols)
+        agg = agg.with_columns([(pl.col(c) / total).alias(c) for c in cols])
+        return [{"minute": r["minute"], "activity": c[2:], "share": r[c], "n": r["n"]} for r in agg.to_dicts() for c in cols]
+
+    def activity_reference(self, frame: pl.DataFrame) -> pl.DataFrame:
+        """activity_shares() for the player-games in `frame` (match_id, player_slot)."""
+        if self.activity_minutes.is_empty() or frame.is_empty():
+            return pl.DataFrame()
+        am = self.activity_minutes.join(frame.select("match_id", "player_slot").unique(), on=["match_id", "player_slot"])
+        return activity_shares(am) if am.height else pl.DataFrame()
 
     def _items(self, hp: pl.DataFrame) -> list[dict[str, Any]]:
         n = hp.height
@@ -334,6 +397,50 @@ class Dataset:
         rows.sort(key=lambda r: r["z"], reverse=True)
         result["items"] = rows
         return result
+
+    def invest(self) -> pl.DataFrame:
+        """investment.summary() for every benchmark player-game (built on first use per data version)."""
+        if self._invest is None:
+            from .investment import summary
+
+            if self.players.is_empty():
+                self._invest = pl.DataFrame()
+            else:
+                ref = self.players.select("match_id", "player_slot")
+                items = scan(self.paths, "items").filter(pl.col("item_type") == "upgrade").join(
+                    ref.lazy(), on=["match_id", "player_slot"]).collect()
+                self._invest = summary(items)
+        return self._invest
+
+    def invest_reference(self, frame: pl.DataFrame) -> pl.DataFrame:
+        inv = self.invest()
+        if inv.is_empty() or frame.is_empty():
+            return pl.DataFrame()
+        return inv.join(frame.select("match_id", "player_slot").unique(), on=["match_id", "player_slot"])
+
+    def invest_overview(self, frame: pl.DataFrame) -> dict[str, Any] | None:
+        """Share of games reaching 4,800 in each category and the median time, for these player-games."""
+        from .investment import CATEGORIES, KEY
+
+        inv = self.invest_reference(frame)
+        if inv.height < 10:
+            return None
+        out: dict[str, Any] = {"games": inv.height}
+        for c in CATEGORIES:
+            col = inv[f"inv_{c}_{KEY}_s"]
+            out[c] = {"reach": float(col.is_not_null().mean()), "median_s": float(col.median()) if col.drop_nulls().len() else None,
+                      "at_1200": float(inv[f"inv_{c}_at_1200"].median())}
+        first = inv["first_4800_s"]
+        out["first_median_s"] = float(first.median()) if first.drop_nulls().len() else None
+        return out
+
+    def counterplay(self):
+        """Counter-itemization stats (counterplay.py), built on first use per data version."""
+        if self._counterplay is None and not self.players.is_empty():
+            from .counterplay import build_counterplay
+
+            self._counterplay = build_counterplay(self) or False
+        return self._counterplay or None
 
     # ------------------------------------------------------------------ playstyles + references
     def builds(self) -> dict[int, Any]:
@@ -440,13 +547,21 @@ class Dataset:
         b = self.builds().get(build_id)
         if b is None:
             return None
-        f = self._hero_features_with_style(b.hero_id)
+        # players can apply another hero's build: use the hero it was actually played on most
+        played = (self.players.filter(pl.col("hero_build_id") == build_id).group_by("hero_id").len().sort("len", descending=True)
+                  if not self.players.is_empty() else pl.DataFrame())
+        hero_id = int(played["hero_id"][0]) if played.height else b.hero_id
+        f = self._hero_features_with_style(hero_id)
         users = f.filter(pl.col("hero_build_id") == build_id) if not f.is_empty() else f
         bought = self.purchases.join(users.select("match_id", "player_slot"), on=["match_id", "player_slot"]) if users.height else None
         rate = {}
+        quart: dict[int, tuple[float, float]] = {}
         if bought is not None and users.height:
-            for r in bought.group_by("item_id").agg(n=pl.len(), median_s=pl.col("bought_at_s").median()).iter_rows(named=True):
+            agg = bought.group_by("item_id").agg(n=pl.len(), median_s=pl.col("bought_at_s").median(),
+                                                 q1=pl.col("bought_at_s").quantile(0.25), q3=pl.col("bought_at_s").quantile(0.75))
+            for r in agg.iter_rows(named=True):
                 rate[r["item_id"]] = (r["n"] / users.height, r["median_s"])
+                quart[r["item_id"]] = (r["q1"], r["q3"])
         listed = {i for c in b.categories for i in c.items}
         categories = [
             {"name": c.name, "description": c.description,
@@ -458,6 +573,17 @@ class Dataset:
             ({"item_id": i, "bought": r, "median_s": m} for i, (r, m) in rate.items() if i not in listed and r >= 0.3),
             key=lambda x: -x["bought"],
         )[:10]
+        # purchase timelines, once enough of the build's players are in the data
+        timeline = None
+        if users.height >= BUILD_TIMELINE_MIN_GAMES:
+            def row(i: int) -> dict[str, Any]:
+                r, m = rate[i]
+                q1, q3 = quart[i]
+                return {"item_id": i, "rate": r, "median_min": m / 60, "q1_min": q1 / 60, "q3_min": q3 / 60}
+            in_build = [row(i) for i in dict.fromkeys(i for c in b.categories for i in c.items) if i in rate and rate[i][0] >= 0.05]
+            extra = [row(i) for i in rate if i not in listed and rate[i][0] >= 0.15]
+            timeline = {"games": users.height, "build": sorted(in_build, key=lambda x: x["median_min"]),
+                        "extra": sorted(extra, key=lambda x: x["median_min"])}
         assets = self.assets
         ability_name = lambda a: assets.items[a].name if assets and a in assets.items else None  # noqa: E731
         styles = users["style"].drop_nulls().value_counts(sort=True).to_dicts() if users.height else []
@@ -466,12 +592,14 @@ class Dataset:
             if users.height else []
         )
         return {
-            "build_id": b.build_id, "hero_id": b.hero_id, "name": b.name or "Untitled build", "description": b.description,
+            "build_id": b.build_id, "hero_id": hero_id, "written_for": b.hero_id if b.hero_id != hero_id else None,
+            "name": b.name or "Untitled build", "description": b.description,
             "favorites": b.favorites, "updated": b.updated,
             "ability_order": [ability_name(a) for a in b.ability_order if ability_name(a)],
             "ability_order_ids": list(b.ability_order),
             "ability_order_tiers": list(b.ability_tiers),
-            "categories": categories, "extras": extras,
+            "categories": categories, "extras": extras, "timeline": timeline,
+            "invest": self.invest_overview(users) if users.height else None,
             "games": users.height,
             "win_rate": float(users["won"].mean()) if users.height else None,
             "win_rate_ci": wilson(float(users["won"].sum()), users.height),
@@ -481,6 +609,86 @@ class Dataset:
             "styles": [{"name": s["style"], "games": s["count"]} for s in styles],
             "examples": examples,
         }
+
+    # ------------------------------------------------------------------ best players per hero
+    # (key, label, unit, higher-is-"more") for describing how a player plays relative to the hero's norm
+    PLAYER_TRAITS = [
+        ("nw_10", "Souls at 10:00", "souls"), ("last_hit_rate_10", "Last-hit rate by 10:00", "pct"),
+        ("jungle_0_10", "Time in jungle, 0–10 min", "pct"), ("left_lane_s", "Leaves lane at", "time"),
+        ("other_lane_10_20", "Time in other lanes, 10–20", "pct"), ("first_3200_s", "First 3.2k item", "time"),
+        ("hero_damage_per_min", "Hero damage per minute", "number"), ("kill_participation", "Kill participation", "pct"),
+        ("deaths", "Deaths", "count"), ("objective_presence", "At structures taken", "pct"),
+        ("teamfight_presence", "Team fights joined", "pct"), ("fight_conversion", "Won fights turned into objectives", "pct"),
+        ("headshot_rate", "Headshot rate", "pct"), ("spend_spirit_20", "Spirit share of spending by 20:00", "pct"),
+        ("spend_vitality_20", "Vitality share of spending by 20:00", "pct"),
+    ]
+
+    def hero_top_players(self, hero_id: int, n: int = 10, min_games: int = 6, prior_games: float = 10) -> dict[str, Any]:
+        """Leaderboard players with enough games on this hero, and what stands out in how they play it."""
+        if hero_id not in self._top_players:
+            self._top_players[hero_id] = self._hero_top_players(hero_id, n, min_games, prior_games)
+        return self._top_players[hero_id]
+
+    def _hero_top_players(self, hero_id: int, n: int, min_games: int, prior_games: float) -> dict[str, Any]:
+        feats = self._hero_features_with_style(hero_id)
+        if feats.is_empty():
+            return {"players": []}
+        ids = self.players.filter(pl.col("hero_id") == hero_id).select(
+            "match_id", "player_slot", "account_id", "lb_name", "lb_rank", "lb_region", "top", "won")
+        f = feats.drop([c for c in ("won", "top") if c in feats.columns]).join(ids, on=["match_id", "player_slot"])
+        hero_wr = float(f["won"].mean())
+        per = (f.filter(pl.col("top")).group_by("account_id")
+               .agg(games=pl.len(), wins=pl.col("won").sum(), rank=pl.col("lb_rank").min(),
+                    name=pl.col("lb_name").drop_nulls().first(), region=pl.col("lb_region").drop_nulls().first())
+               .filter(pl.col("games") >= min_games)
+               .with_columns(score=(pl.col("wins") + prior_games * hero_wr) / (pl.col("games") + prior_games)))
+        if per.is_empty():
+            return {"players": [], "hero_win_rate": hero_wr}
+        by_rank = per.sort("rank").head(n)
+        by_score = per.sort("score", descending=True).head(n)
+        chosen = pl.concat([by_rank, by_score]).unique("account_id", keep="first")
+        # hero norms
+        norms = {k: (f[k].drop_nulls().median(), f[k].drop_nulls().quantile(0.75) - f[k].drop_nulls().quantile(0.25))
+                 for k, _, _ in self.PLAYER_TRAITS if k in f.columns and f[k].drop_nulls().len() >= 30}
+        hero_items = (self.purchases.join(f.select("match_id", "player_slot"), on=["match_id", "player_slot"])
+                      .group_by("item_id").agg(n=pl.len()).with_columns(rate=pl.col("n") / f.height))
+        hero_rate = dict(zip(hero_items["item_id"].to_list(), hero_items["rate"].to_list()))
+        builds_all = self.builds()
+        out = []
+        for p in chosen.iter_rows(named=True):
+            g = f.filter(pl.col("account_id") == p["account_id"])
+            traits = []
+            for key, label, unit in self.PLAYER_TRAITS:
+                if key not in norms or g[key].drop_nulls().len() < max(3, g.height // 2):
+                    continue
+                med, iqr = norms[key]
+                mine = float(g[key].drop_nulls().median())
+                z = (mine - med) / iqr if iqr else 0.0
+                traits.append({"key": key, "label": label, "unit": unit, "value": mine, "typical": float(med), "z": z})
+            traits.sort(key=lambda t: -abs(t["z"]))
+            bought = (self.purchases.join(g.select("match_id", "player_slot"), on=["match_id", "player_slot"])
+                      .group_by("item_id").agg(n=pl.len(), median_s=pl.col("bought_at_s").median()))
+            sig = sorted(({"item_id": r["item_id"], "rate": r["n"] / g.height, "hero_rate": hero_rate.get(r["item_id"], 0.0),
+                           "median_s": r["median_s"]} for r in bought.iter_rows(named=True) if r["n"] / g.height >= 0.5),
+                         key=lambda x: -(x["rate"] - x["hero_rate"]))
+            styles = g["style"].drop_nulls().value_counts(sort=True) if "style" in g.columns else pl.DataFrame()
+            build_counts = g["hero_build_id"].drop_nulls().value_counts(sort=True)
+            build = None
+            if build_counts.height:
+                bid = int(build_counts.row(0)[0])
+                if bid in builds_all:
+                    build = {"build_id": bid, "name": builds_all[bid].name or "Untitled build", "games": int(build_counts.row(0)[1])}
+            recent = g.sort("match_id", descending=True).head(4).select("match_id", "player_slot", "won").to_dicts()
+            out.append({
+                "account_id": p["account_id"], "name": p["name"], "region": p["region"], "rank": p["rank"],
+                "games": p["games"], "wins": p["wins"], "win_rate": p["wins"] / p["games"], "win_rate_ci": wilson(p["wins"], p["games"]),
+                "score": p["score"],
+                "style": styles.row(0)[0] if styles.height else None, "style_share": styles.row(0)[1] / g.height if styles.height else None,
+                "build": build, "traits": [t for t in traits if abs(t["z"]) >= 0.5][:4],
+                "signature": [x for x in sig if x["rate"] - x["hero_rate"] >= 0.15][:5],
+                "recent": recent,
+            })
+        return {"players": out, "hero_win_rate": hero_wr, "candidates": per.height, "min_games": min_games}
 
     # ------------------------------------------------------------------ your-level benchmark
     def _load_peer_features(self) -> pl.DataFrame:
@@ -579,6 +787,7 @@ class Dataset:
             "vs_enemy": [{"enemy": e, "win_rate": wr, "games": n, **lanes.get(e, {})} for e, (wr, n) in base.items()],
             "lane_overall": lane_info.get("overall"),
             "styles": styles, "builds": builds, "counters": counter_list,
+            "threats": cp.lineup_threats(hero_id, enemies) if enemies and (cp := self.counterplay()) else [],
         }
 
     def player_typical(self, account_id: int, hero_id: int) -> dict[str, Any]:

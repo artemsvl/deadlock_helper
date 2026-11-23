@@ -1,6 +1,6 @@
 // One published in-game build, laid out like the in-game build editor: item stages as shop
 // cards, the ability order as a stage grid, and what the build's players actually did.
-import { api, clock, getMeta, h, heroBanner, heroName, pct, rateRange, shopCard, souls } from "../ui.js";
+import { api, buildIdChip, clock, getMeta, h, heroBanner, heroName, investCards, itemTimeline, loadPlot, pct, rateRange, shopCard, slotLegend, souls } from "../ui.js";
 
 const ROMAN = ["", "I", "II", "III", "IV"];
 
@@ -14,7 +14,8 @@ export async function renderBuild(view, buildId) {
     back: h("a", { class: "back", href: `#/heroes/${b.hero_id}?tab=builds` }, `${hero} builds`),
     title: h("h1", { style: { fontSize: "clamp(1.9rem, 3.8vw, 3rem)", overflowWrap: "anywhere" } }, b.name),
     after: h("div", { class: "sub" },
-      h("span", {}, `In-game build for ${hero}`),
+      h("span", {}, b.written_for ? `Written for ${heroName(meta, b.written_for)}, played on ${hero}` : `In-game build for ${hero}`),
+      buildIdChip(b.build_id),
       updated ? h("span", {}, `updated ${updated}`) : null,
       h("span", {}, h("b", {}, b.games), " games in our data"),
       h("span", {}, h("b", {}, pct(b.win_rate)), " won")),
@@ -32,6 +33,25 @@ export async function renderBuild(view, buildId) {
         h("p", { class: "muted small" }, "No items in this stage."))));
 
   const abilities = abilityWindow(b);
+
+  // when its players buy things: the build's own items, then what they add on top
+  let Plot = null;
+  try { Plot = await loadPlot(); } catch (err) { console.error(err); }
+  const tl = b.timeline;
+  const timeline = h("section", { class: "window" },
+    h("header", { class: "window-title" }, h("h2", {}, "When its players buy them"),
+      h("small", {}, tl ? `${tl.games} games. Dot = median time, sized by how many buy it; line = middle half.` : "")),
+    h("div", { class: "window-body" },
+      !tl ? h("p", { class: "muted small" }, `Timelines appear once ${12} or more of this build's games are in the data (now ${b.games}).`)
+        : !Plot ? h("p", { class: "error" }, "Charts need the Observable Plot library from jsdelivr.net, which didn't load.")
+          : [slotLegend(),
+            h("h3", { class: "sub" }, "Items in the build"),
+            tl.build.length ? h("div", { class: "chart" }, itemTimeline(Plot, tl.build, meta, { width: 760 })) : h("p", { class: "muted small" }, "Its players rarely buy the listed items."),
+            h("h3", { class: "sub" }, "Extra items (not in the build, bought by 15%+)"),
+            tl.extra.length ? h("div", { class: "chart" }, itemTimeline(Plot, tl.extra, meta, { width: 760 })) : h("p", { class: "muted small" }, "They mostly stick to the build.")]));
+  const invest = b.invest ? h("section", { class: "window" },
+    h("header", { class: "window-title" }, h("h2", {}, "Investment"), h("small", {}, "Reaching 4,800 souls of items in a category")),
+    h("div", { class: "window-body" }, investCards(b.invest))) : null;
 
   const side = h("div", { class: "side" },
     h("section", { class: "window" },
@@ -60,7 +80,7 @@ export async function renderBuild(view, buildId) {
       h("header", { class: "window-title" }, h("h3", {}, "Author's notes")),
       h("p", { class: "window-body small", style: { whiteSpace: "pre-line", color: "var(--bone-2)", maxHeight: "22rem", overflow: "auto" } }, b.description)) : null);
 
-  view.replaceChildren(head, h("div", { class: "build-layout" }, h("div", { class: "build-main" }, stages, abilities), side));
+  view.replaceChildren(head, h("div", { class: "build-layout" }, h("div", { class: "build-main" }, stages, timeline, invest, abilities), side));
   return null;
 }
 

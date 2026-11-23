@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import gzip
 import json
+import shutil
 import time
 from typing import Any
 
@@ -40,6 +41,9 @@ async def fetch_one(client: Client, paths: Paths, match_id: int) -> None:
     if "match_info" not in doc:
         raise APIError(f"match {match_id}: unexpected response shape")
     _save_raw(paths, match_id, r.content)
+
+
+MIN_FREE_BYTES = 2_000_000_000  # stop downloading below this much free disk (building needs room too)
 
 
 async def download_matches(
@@ -86,6 +90,9 @@ async def download_matches(
                 failed[str(match_id)] = str(e)[:200]
                 stats["failed"] += 1
             n = stats["ok"] + stats["failed"]
+            if n % 50 == 0 and not stop.is_set() and shutil.disk_usage(paths.root).free < MIN_FREE_BYTES:
+                print(f"  ! less than {MIN_FREE_BYTES / 1e9:.0f} GB free on disk - stopping downloads")
+                stop.set()
             if n % 50 == 0:
                 rate_now = n / max(time.time() - started, 1e-6)
                 print(f"  {n}/{len(todo)}  ok={stats['ok']} failed={stats['failed']}  {rate_now:.1f}/s")

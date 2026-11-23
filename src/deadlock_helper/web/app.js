@@ -4,6 +4,7 @@
 //   #/heroes               hero grid              #/heroes/<id>        hero (?tab=, ?top=1)
 //   #/builds/<id>          a published build      #/pro                high-level matches
 //   #/plan?hero=&vs=       pre-game plan          #/about              data sources and accuracy checks
+//   #/counters?hero=&item=&side=  threat -> answer table and buy-vs-buy explorer
 import { h, hideTip } from "./ui.js";
 import { renderMatches } from "./views/matches.js";
 import { renderReplay } from "./views/replay.js";
@@ -13,6 +14,7 @@ import { renderReview } from "./views/review.js";
 import { renderBuild } from "./views/builds.js";
 import { renderPlan } from "./views/plan.js";
 import { renderAbout } from "./views/about.js";
+import { renderCounters } from "./views/counterplay.js";
 
 let cleanup = null;
 
@@ -23,7 +25,7 @@ function parseHash() {
   return { section, id, sub, params: new URLSearchParams(query) };
 }
 
-const NAV = { plan: "plan", "": "home", player: "home", review: "home", heroes: "heroes", builds: "heroes", pro: "pro", match: "pro" };
+const NAV = { plan: "plan", "": "home", player: "home", review: "home", heroes: "heroes", builds: "heroes", pro: "pro", match: "pro", counters: "counters" };
 
 async function route() {
   cleanup?.();
@@ -47,6 +49,7 @@ async function route() {
     else if (section === "pro") cleanup = await renderMatches(view, params);
     else if (section === "plan") cleanup = await renderPlan(view, params);
     else if (section === "about") cleanup = await renderAbout(view);
+    else if (section === "counters") cleanup = await renderCounters(view, params);
     else cleanup = await renderMe(view, null, params);
   } catch (err) {
     console.error(err);

@@ -5,8 +5,8 @@ const SPEEDS = [1, 4, 16, 32];
 const TRAIL_S = 14;
 const TELEPORT = 2500; // world units in one second: don't draw a trail line across it
 const SLOT_ORDER = { weapon: 0, vitality: 1, spirit: 2 };
-const ROW_H = 14;
-const ROW_GAP = 3;
+const ROW_H = 18;
+const ROW_GAP = 6;
 const TEAM_GAP = 10;
 
 const PLAY_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5v11l9-5.5z"/></svg>';
@@ -88,6 +88,23 @@ export async function renderReplay(view, matchId, params = new URLSearchParams()
     return b;
   });
   const transport = h("div", { class: "transport" }, playBtn, clockEl, scrub, speedGroup);
+  // map layers: camps (dimmed after someone farms them), mid-boss, power-ups, urn and rifts
+  const LAYERS = [["camps", "Camps"], ["midboss", "Mid-boss"], ["powerups", "Power-ups"], ["urn", "Urn & rifts"]];
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem("replay-layers") ?? "{}"); } catch { /* private mode */ }
+  state.layers = { camps: true, midboss: true, powerups: true, urn: false, ...saved };
+  const layerBar = h("div", { class: "layer-bar", role: "group", "aria-label": "Map layers" },
+    h("span", { class: "small muted" }, "Show"),
+    LAYERS.map(([key, label]) => {
+      const b = h("button", { type: "button", class: "chip", "aria-pressed": String(state.layers[key]), onclick: () => {
+        state.layers[key] = !state.layers[key];
+        b.setAttribute("aria-pressed", String(state.layers[key]));
+        try { localStorage.setItem("replay-layers", JSON.stringify(state.layers)); } catch { /* ignore */ }
+        draw();
+      } }, label);
+      return b;
+    }),
+    h("span", { class: "small muted", "data-tip": "Camps appear at their first spawn (2:00 weak, 5:00 medium, 8:00 strong and Sinner's vaults). A ring in a team's colour: that team is fighting the camp. Dimmed: farmed in the last 90 s. Power-ups: shown from 5:00 and hidden once a hero steps on them (inferred from positions; respawn assumed at the next 5-minute mark). Urn carriers aren't recorded, so urn spawns, pads and rifts are locations only." }, "ⓘ"));
   const keys = h("p", { class: "keys" }, "Space plays or pauses. Arrow keys step 5 seconds, with Shift 30. Click a player to follow them.");
 
   // players panel: compact rows; the selected player gets a detail card with their inventory
@@ -172,7 +189,7 @@ export async function renderReplay(view, matchId, params = new URLSearchParams()
     h("p", { class: "keys", style: { marginTop: "0.3rem" } }, "Game minute. Click or drag to jump to a moment."));
 
   const layout = h("div", { class: "replay" },
-    h("div", { class: "stage-wrap" }, stage, transport, keys), panel, timeline);
+    h("div", { class: "stage-wrap" }, stage, transport, layerBar, keys), panel, timeline);
   view.replaceChildren(head, layout);
 
   function rowTemplate() {
@@ -185,6 +202,25 @@ export async function renderReplay(view, matchId, params = new URLSearchParams()
     ...players.map((p) => loadImage(meta.heroes[p.hero_id]?.minimap ?? "")),
   ]);
   const heroImg = Object.fromEntries(players.map((p, i) => [p.player_slot, heroImgs[i]]));
+  const mo = data.map_objects ?? { camps: [], powerups: [], urn_spawns: [], urn_pads: [], rifts: [], midboss: [0, 0] };
+  const campIcons = Object.fromEntries(await Promise.all([...new Set(mo.camps.map((c) => c.icon).filter(Boolean))]
+    .map(async (u) => [u, await loadImage(u)])));
+  const bossImg = await loadImage("/assets/ui/npcs__tier_3_boss.png");
+  // per camp: farming stretches [start, end, team]
+  const farmed = mo.camps.map(() => []);
+  for (const [ci, a, b, team] of data.camp_farming ?? []) farmed[ci]?.push([a, b, team]);
+  const pickups = mo.powerups.map(() => []);
+  for (const [i, spawn, at, team] of data.powerup_pickups ?? []) pickups[i]?.push([spawn, at, team]);
+  const BOSS_RESPAWN = [420, 360, 300]; // after the 1st, 2nd, 3rd+ kill
+  const bossKills = (data.midboss ?? []).map((m) => m[0]).sort((a, b) => a - b);
+  const bossAlive = (t) => {
+    let from = 0;
+    for (let i = 0; i < bossKills.length; i++) {
+      if (t < bossKills[i]) return t >= from;
+      from = bossKills[i] + BOSS_RESPAWN[Math.min(i, BOSS_RESPAWN.length - 1)];
+    }
+    return t >= from;
+  };
 
   // ---------------------------------------------------------------- drawing
   const ctx = canvas.getContext("2d");
@@ -222,12 +258,72 @@ export async function renderReplay(view, matchId, params = new URLSearchParams()
     return jump ? [P.x[i], P.y[i]] : [P.x[i] + (P.x[j] - P.x[i]) * f, P.y[i] + (P.y[j] - P.y[i]) * f];
   }
 
+  function drawObjects(t, dpr) {
+    const L = state.layers;
+    const mark = (x, y, r, stroke, fill = null, square = false) => {
+      const [px, py] = toPx(x, y);
+      ctx.beginPath();
+      if (square) ctx.rect(px - r, py - r, 2 * r, 2 * r); else ctx.arc(px, py, r, 0, 2 * Math.PI);
+      if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+      ctx.strokeStyle = stroke; ctx.lineWidth = 1.5 * dpr; ctx.stroke();
+    };
+    if (L.camps) {
+      const s = 17 * dpr;
+      mo.camps.forEach((c, i) => {
+        if (t < c.spawn_s) return;
+        const active = farmed[i].find(([a, b]) => t >= a && t <= b + 2);
+        const recent = !active && farmed[i].some(([, b]) => t > b && t - b <= 90);
+        const [px, py] = toPx(c.xy[0], c.xy[1]);
+        ctx.globalAlpha = recent ? 0.3 : 1;
+        ctx.beginPath(); ctx.arc(px, py, s * 0.62, 0, 2 * Math.PI); ctx.fillStyle = "#000000b0"; ctx.fill();
+        const img = campIcons[c.icon];
+        if (img) ctx.drawImage(img, px - s / 2, py - s / 2, s, s);
+        else { ctx.fillStyle = colors.street; ctx.fillRect(px - 3 * dpr, py - 3 * dpr, 6 * dpr, 6 * dpr); }
+        ctx.globalAlpha = 1;
+        if (active) mark(c.xy[0], c.xy[1], s * 0.65, colors.team[active[2]]);
+      });
+    }
+    if (L.powerups) mo.powerups.forEach(([x, y], i) => {
+      // spawns at 5:00, then at the next 5-minute mark after each pickup (pickups inferred from positions)
+      const picks = pickups[i] ?? [];
+      const last = picks.filter(([spawn]) => spawn <= t).at(-1);
+      const nextSpawn = last ? 300 + (Math.floor((last[1] - 300) / 300) + 1) * 300 : 300;
+      const available = t >= 300 && (!last || t < last[1] || t >= nextSpawn);
+      const [px, py] = toPx(x, y);
+      if (available) {
+        const r = 6 * dpr;
+        ctx.beginPath(); ctx.moveTo(px, py - r); ctx.lineTo(px + r, py); ctx.lineTo(px, py + r); ctx.lineTo(px - r, py); ctx.closePath();
+        ctx.fillStyle = cssVar("--gold"); ctx.fill();
+        ctx.strokeStyle = "#000000a0"; ctx.lineWidth = 1 * dpr; ctx.stroke();
+      } else if (last && t - last[1] <= 3) {
+        mark(x, y, (6 + (t - last[1]) * 4) * dpr, colors.team[last[2]]); // just taken: a ring in the taker's colour
+      }
+    });
+    if (L.urn) {
+      if (t >= 600) for (const [x, y] of mo.urn_spawns) mark(x, y, 5 * dpr, cssVar("--gold"));
+      for (const [x, y] of mo.urn_pads) mark(x, y, 5 * dpr, cssVar("--gold"), null, true);
+      if (t >= 660) for (const [x, y] of mo.rifts) mark(x, y, 6 * dpr, cssVar("--slot-spirit"));
+    }
+    if (L.midboss && bossAlive(t)) {
+      const [px, py] = toPx(mo.midboss[0], mo.midboss[1]); const s = 30 * dpr;
+      ctx.save();
+      ctx.beginPath(); ctx.arc(px, py, s / 2, 0, 2 * Math.PI); ctx.fillStyle = "#000000c0"; ctx.fill();
+      ctx.clip();
+      if (bossImg) ctx.drawImage(bossImg, px - s / 2, py - s / 2, s, s);
+      ctx.restore();
+      ctx.shadowColor = cssVar("--neon"); ctx.shadowBlur = 10 * dpr;
+      mark(mo.midboss[0], mo.midboss[1], s / 2, "#ffd6ec");
+      ctx.shadowBlur = 0;
+    }
+  }
+
   function draw() {
     if (!size) return;
     const t = state.t;
     ctx.clearRect(0, 0, size, size);
     if (mapLayer) ctx.drawImage(mapLayer, 0, 0);
     const dpr = window.devicePixelRatio || 1;
+    drawObjects(t, dpr);
 
     // recent deaths
     for (const [dt, victim, , x, y] of data.deaths) {
@@ -355,32 +451,49 @@ export async function renderReplay(view, matchId, params = new URLSearchParams()
     updateDetail(sec);
   }
 
+  // The detail card is built once per selected player; each second only its numbers change, and the
+  // item icons are rebuilt only when the inventory does (rebuilding <img>s every second makes them flicker).
+  let card = null;
   function updateDetail(sec) {
     const p = players.find((pp) => pp.player_slot === state.selected);
     if (!p) {
-      detail.replaceChildren(h("p", { class: "muted small" }, "Click a player to follow them on the map and see their inventory."));
+      if (card !== "empty") {
+        card = "empty";
+        detail.replaceChildren(h("p", { class: "muted small" }, "Click a player to follow them on the map and see their inventory."));
+      }
       return;
     }
+    if (card?.slot !== p.player_slot) {
+      const lb = p.lb_rank != null ? `leaderboard #${p.lb_rank} ${p.lb_region}` : null;
+      card = { slot: p.player_slot, kd: h("b", {}), souls: h("b", {}), zdot: swatch(""), zname: h("span", {}), inv: h("div", { class: "inv-groups" }), invKey: null };
+      detail.replaceChildren(
+        h("div", { class: "detail-head" }, heroIcon(meta, p.hero_id, { team: p.team }),
+          h("div", {}, h("h3", {}, heroName(meta, p.hero_id)),
+            h("div", { class: "small muted" }, [p.lane_name ? `${p.lane_name} lane` : null, lb].filter(Boolean).join(", ")))),
+        h("div", { class: "facts" },
+          h("span", {}, card.kd, " K/D so far"),
+          h("span", {}, card.souls, " souls"),
+          h("span", {}, card.zdot, card.zname)),
+        card.inv);
+    }
+    const z = zoneAt(p.player_slot, sec);
+    card.kd.textContent = `${countUpTo(kills[p.player_slot], sec)}/${countUpTo(deaths[p.player_slot], sec)}`;
+    card.souls.textContent = souls(soulsAt(p.player_slot, sec));
+    card.zdot.style.background = colors.zones[z];
+    card.zname.textContent = data.zones[z];
     const owned = ownedAt(p.player_slot, sec);
+    const key = owned.map((o) => o[0]).join(",");
+    if (key === card.invKey) return;
+    card.invKey = key;
     const groups = { weapon: [], vitality: [], spirit: [] };
     for (const o of owned) (groups[meta.items[o[0]]?.slot] ?? groups.weapon).push(o);
-    const z = zoneAt(p.player_slot, sec);
-    const lb = p.lb_rank != null ? `leaderboard #${p.lb_rank} ${p.lb_region}` : null;
-    detail.replaceChildren(
-      h("div", { class: "detail-head" }, heroIcon(meta, p.hero_id, { team: p.team }),
-        h("div", {}, h("h3", {}, heroName(meta, p.hero_id)),
-          h("div", { class: "small muted" }, [p.lane_name ? `${p.lane_name} lane` : null, lb].filter(Boolean).join(", ")))),
-      h("div", { class: "facts" },
-        h("span", {}, h("b", {}, `${countUpTo(kills[p.player_slot], sec)}/${countUpTo(deaths[p.player_slot], sec)}`), " K/D so far"),
-        h("span", {}, h("b", {}, souls(soulsAt(p.player_slot, sec))), " souls"),
-        h("span", {}, swatch(colors.zones[z]), data.zones[z])),
-      h("div", { class: "inv-groups" }, Object.entries(groups).map(([cat, list]) =>
-        h("div", { class: "inv-group" }, cat,
-          h("div", { class: "icons" }, list.length ? list.map(([id, bought]) => {
-            const icon = itemIcon(meta, id, `${meta.items[id]?.name ?? id}\nbought at ${clock(bought)}`);
-            icon.classList.add(`cat-${cat}`);
-            return icon;
-          }) : h("span", { class: "muted" }, "–"))))));
+    card.inv.replaceChildren(...Object.entries(groups).map(([cat, list]) =>
+      h("div", { class: "inv-group" }, cat,
+        h("div", { class: "icons" }, list.length ? list.map(([id, bought]) => {
+          const icon = itemIcon(meta, id, `${meta.items[id]?.name ?? id}\nbought at ${clock(bought)}`);
+          icon.classList.add(`cat-${cat}`);
+          return icon;
+        }) : h("span", { class: "muted" }, "–")))));
   }
 
   function syncUi(force = false) {

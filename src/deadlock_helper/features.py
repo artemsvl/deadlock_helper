@@ -170,6 +170,47 @@ def damage_table(match_id: int, info: dict[str, Any]) -> pl.DataFrame:
     return pl.DataFrame(rows, schema=DAMAGE_SCHEMA)
 
 
+# Damage-matrix stat types kept per source in the `sources` table (stat 3 and 4 are left out).
+SOURCE_STATS = {0: "damage", 1: "healing", 2: "heal_prevented", 5: "self_healing", 6: "crowd_control", 7: "mitigation"}
+
+
+def sources_table(match_id: int, info: dict[str, Any]) -> pl.DataFrame:
+    """Per dealer -> target totals by stat and named source (item/ability class, CC type, mitigation type).
+
+    crowd_control sources are Citadel_Graph_CrowdControl_<Stun|Silence|Sleep|Root|Tether|Disarm|Slow>, values in ms.
+    mitigation sources are Citadel_Graph_Mitigation_<SpiritResist|BulletResist|Barrier|...>: the dealer's damage that
+    the target's resist or barrier absorbed. first_s = first damage-matrix sample (every 180 s) where it was > 0."""
+    dm = info.get("damage_matrix") or {}
+    details = dm.get("source_details") or {}
+    names, stat_types = details.get("source_name") or [], details.get("stat_type") or []
+    times = dm.get("sample_time_s") or []
+    totals: dict[tuple, list[int]] = {}
+    for dealer in dm.get("damage_dealers") or []:
+        d_slot = dealer.get("dealer_player_slot")
+        for src in dealer.get("damage_sources") or []:
+            idx = src.get("source_details_index")
+            if idx is None or idx >= len(names) or idx >= len(stat_types):
+                continue
+            stat = SOURCE_STATS.get(stat_types[idx])
+            if stat is None:
+                continue
+            for tgt in src.get("damage_to_players") or []:
+                series = tgt.get("damage") or []
+                if not series or not series[-1]:
+                    continue
+                first = next((i for i, v in enumerate(series) if v > 0), len(series) - 1)
+                first_s = times[first] if first < len(times) else (times[-1] if times else 0)
+                key = (d_slot, tgt.get("target_player_slot"), stat, names[idx])
+                cur = totals.setdefault(key, [0, first_s])
+                cur[0] += int(series[-1])
+                cur[1] = min(cur[1], first_s)
+    rows = [
+        {"match_id": match_id, "dealer_slot": d, "target_slot": t, "stat": s, "source": n, "value": v, "first_s": fs}
+        for (d, t, s, n), (v, fs) in totals.items()
+    ]
+    return pl.DataFrame(rows, schema=SOURCE_SCHEMA)
+
+
 # ---------------------------------------------------------------------- player features
 def player_features(
     match_id: int,
@@ -422,6 +463,10 @@ DAMAGE_SCHEMA = {
     "stat": pl.String,
     "source_kind": pl.String,
     "value": pl.Int64,
+}
+SOURCE_SCHEMA = {
+    "match_id": pl.UInt64, "dealer_slot": pl.UInt8, "target_slot": pl.UInt8, "stat": pl.String,
+    "source": pl.String, "value": pl.Int64, "first_s": pl.UInt32,
 }
 _F = pl.Float64
 FEATURE_SCHEMA: dict[str, Any] = {

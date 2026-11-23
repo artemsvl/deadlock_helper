@@ -46,6 +46,10 @@ METRICS = [
     Metric("deaths_outnumbered", "Deaths while outnumbered", "Deaths", -1, "count", 1.0),
     Metric("deaths_while_rich", "Deaths while richer than the enemy average", "Deaths", -1, "count", 0.8,
            "kills on a richer player pay up to +127% bounty"),
+    Metric("objectives_lost_while_dead", "Your structures lost while you were dead", "Deaths", -1, "count", 1.0,
+           "late respawns (up to 90 s) give the enemy time to push"),
+    Metric("deaths_before_enemy_midboss", "Deaths in the 90 s before the enemy took the mid-boss", "Deaths", -1, "count", 0.7,
+           "don't die while the mid-boss is up or about to be"),
     Metric("objective_presence", "Present when your team took a structure", "Objectives", +1, "pct", 1.2,
            "nearby heroes get an extra share of Guardian/Walker bounties"),
     Metric("teamfight_presence", "Team fights you were in", "Fights", +1, "pct", 1.2,
@@ -53,12 +57,22 @@ METRICS = [
     Metric("teamfight_first_deaths", "Team fights where you died first on your team", "Fights", -1, "count", 1.0,
            "dying first turns a fair fight into a 5v6"),
     Metric("teamfights_won", "Team fights won (that you were in)", "Fights", +1, "pct", 0.7),
+    Metric("fight_conversion", "Won team fights turned into an objective", "Fights", +1, "pct", 1.0,
+           "a structure or the mid-boss within 90 s of winning the fight"),
+    # no verdict: in high-level games winners do these about as often as losers
+    Metric("tf_missed_farming", "Team fights missed while farming", "Fights", 0, "count", 0.0,
+           "farming troopers or camps when your team started a team fight"),
+    Metric("tf_late_joins", "Team fights joined 8 s+ late", "Fights", 0, "count", 0.0),
     Metric("midboss_presence", "At the mid-boss when your team took it", "Objectives", +1, "pct", 0.9,
            "1500 souls for the team plus a revive buff"),
     Metric("first_3200_s", "First 3.2k item", "Items", -1, "time", 1.0),
     Metric("first_6400_s", "First 6.4k item", "Items", -1, "time", 0.8),
     Metric("unspent_at_death", "Souls unspent when dying (estimate)", "Items", -1, "souls", 0.6,
            "spend before risky fights"),
+    Metric("unspent_minutes", "Souls held unspent, in minutes of your income", "Items", -1, "count", 0.8,
+           "the game's own count of souls carried instead of spent, divided by your income"),
+    Metric("powerups_permanent", "Permanent power-ups picked up", "Economy", +1, "count", 0.5,
+           "from breakables and statues"),
     Metric("hero_damage_per_min", "Hero damage per minute", "Fighting", +1, "number", 1.0),
     Metric("kill_participation", "Kill participation", "Fighting", +1, "pct", 0.8),
     Metric("accuracy", "Shot accuracy", "Fighting", +1, "pct", 0.6),
@@ -74,7 +88,11 @@ GOOD, BAD = 0.75, 0.25  # percentile thresholds for strengths / things to improv
 
 
 def _with_derived(df: pl.DataFrame) -> pl.DataFrame:
-    return df.with_columns(time_dead_share=pl.col("time_dead_s") / pl.col("duration_s").cast(pl.Float64))
+    df = df.with_columns(time_dead_share=pl.col("time_dead_s") / pl.col("duration_s").cast(pl.Float64))
+    if "unspent_per_min" in df.columns:
+        # souls held divided by income: rich players hold more simply because they earn more
+        df = df.with_columns(unspent_minutes=pl.col("unspent_per_min") / pl.col("souls_per_min"))
+    return df
 
 
 def compare(value: float | None, ref: pl.Series, metric: Metric) -> dict[str, Any]:
@@ -101,7 +119,8 @@ def compare(value: float | None, ref: pl.Series, metric: Metric) -> dict[str, An
 
 
 def build_review(
-    dataset: Dataset, assets: Assets, geom: MapGeometry, tables: dict[str, pl.DataFrame], account_id: int
+    dataset: Dataset, assets: Assets, geom: MapGeometry, tables: dict[str, pl.DataFrame], account_id: int,
+    info: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     players = tables["players"]
     me_rows = players.filter(pl.col("account_id") == account_id)
@@ -110,6 +129,12 @@ def build_review(
     me = me_rows.row(0, named=True)
     slot, hero_id, team = me["player_slot"], me["hero_id"], me["team"]
     feats = _with_derived(tables["player_features"]).filter(pl.col("player_slot") == slot).row(0, named=True)
+    if "player_extra" in tables and tables["player_extra"].height:
+        extra = tables["player_extra"].filter(pl.col("player_slot") == slot)
+        if extra.height:
+            feats = {**feats, **{k: v for k, v in extra.row(0, named=True).items() if k not in ("match_id", "player_slot")}}
+            if feats.get("unspent_per_min") is not None and feats.get("souls_per_min"):
+                feats["unspent_minutes"] = feats["unspent_per_min"] / feats["souls_per_min"]
     match = tables["matches"].row(0, named=True)
 
     # playstyle
@@ -158,16 +183,23 @@ def build_review(
         "comparisons": comparisons,
         "improve": [c["key"] for c in improve],
         "strengths": [c["key"] for c in strengths],
-        "deaths": _deaths(tables, slot, team, assets),
+        "deaths": _deaths(tables, slot, team, assets, info),
         "items": _item_review(tables, slot, my_items, style, hs, assets, match["duration_s"]),
         "counters": _counters(dataset, assets, players, hero_id, team, my_items),
+        "threats": _threats(dataset, assets, tables, slot, hero_id),
+        "time_use": _time_use(dataset, tables, slot, ref, peer_ref),
+        "investment": _investment(dataset, tables, slot, match["duration_s"], ref),
         "damage_taken": _damage_taken(feats, my_items, assets, ref),
         "lobby": _lobby(tables, slot, team, me["laning_lane"], assets),
-        "fights": _fights(tables, slot, team, assets),
+        "fights": _fights(tables, slot, team, assets, info),
     }
 
 
-def _fights(tables: dict[str, pl.DataFrame], slot: int, team: int, assets: Assets) -> list[dict[str, Any]]:
+def _fights(tables: dict[str, pl.DataFrame], slot: int, team: int, assets: Assets, info: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    from .impact import CONVERT_WINDOW_S
+
+    taken = [(o, t) for o, t in tables["objectives"].filter(pl.col("destroyed_s").is_not_null()).select("team", "destroyed_s").rows()]
+    mid_boss = [(m.get("destroyed_time_s"), m.get("team_killed")) for m in (info or {}).get("mid_boss") or [] if m.get("destroyed_time_s")]
     """Team fights with what you were doing in each."""
     if "fights" not in tables or tables["fights"].is_empty():
         return []
@@ -175,14 +207,18 @@ def _fights(tables: dict[str, pl.DataFrame], slot: int, team: int, assets: Asset
     team_of = dict(tables["players"].select("player_slot", "team").iter_rows())
     pos = tables["positions"].filter(pl.col("player_slot") == slot)
     health = dict(zip(pos["t"].to_list(), pos["health"].to_list()))
+    combat = dict(zip(pos["t"].to_list(), pos["combat_type"].to_list()))
     out = []
     for f in tables["fights"].filter(pl.col("team_fight")).sort("start_s").iter_rows(named=True):
         deaths = list(zip(f["death_slots"], f["death_times"]))
         own_first = next((s for s, _ in deaths if team_of.get(s) == team), None)
         if slot in f["slots"]:
             status = "died first" if own_first == slot else ("died" if any(s == slot for s, _ in deaths) else "fought")
+        elif health.get(f["start_s"], 1) == 0:
+            status = "dead"
         else:
-            status = "dead" if health.get(f["start_s"], 1) == 0 else "elsewhere"
+            farming = any(combat.get(f["start_s"] + k) in (2, 3) for k in range(-3, 4))
+            status = "farming" if farming else "elsewhere"
         mine, theirs = (f["heroes_team0"], f["heroes_team1"]) if team == 0 else (f["heroes_team1"], f["heroes_team0"])
         lost, killed = (f["deaths_team0"], f["deaths_team1"]) if team == 0 else (f["deaths_team1"], f["deaths_team0"])
         out.append({
@@ -190,6 +226,10 @@ def _fights(tables: dict[str, pl.DataFrame], slot: int, team: int, assets: Asset
             "lost": lost, "killed": killed,
             "result": "won" if f["winner"] == team else ("lost" if f["winner"] is not None else "even"),
             "first_death": assets.hero_name(hero_of[deaths[0][0]]) if deaths and deaths[0][0] in hero_of else None,
+            # the winning team took a structure or the mid-boss within the window after the fight
+            "converted": None if f["winner"] is None else (
+                any(o != f["winner"] and f["end_s"] <= t <= f["end_s"] + CONVERT_WINDOW_S for o, t in taken)
+                or any(k == f["winner"] and f["end_s"] <= t <= f["end_s"] + CONVERT_WINDOW_S for t, k in mid_boss)),
         })
     return out
 
@@ -246,7 +286,10 @@ def _style_summary(style: dict[str, Any], hs: Any, assets: Assets) -> dict[str, 
     }
 
 
-def _deaths(tables: dict[str, pl.DataFrame], slot: int, team: int, assets: Assets) -> list[dict[str, Any]]:
+def _deaths(tables: dict[str, pl.DataFrame], slot: int, team: int, assets: Assets, info: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    from .impact import death_costs
+
+    costs = {c["t"]: c["lost"] for c in death_costs(tables, info or {}, slot, team)}
     pos = tables["positions"]
     hero_of = dict(tables["players"].select("player_slot", "hero_id").iter_rows())
     team_of = dict(tables["players"].select("player_slot", "team").iter_rows())
@@ -267,6 +310,7 @@ def _deaths(tables: dict[str, pl.DataFrame], slot: int, team: int, assets: Asset
             "enemies_near": enemies,
             "respawn_s": d["death_duration_s"],
             "enemy_half": (d["y"] > 0) if team == 0 else (d["y"] < 0),
+            "lost_while_dead": costs.get(d["time_s"], []),
         })
     return out
 
@@ -297,6 +341,75 @@ def _counters(dataset, assets, players, hero_id, team, my_items) -> list[dict[st
                             "games_with": c["n_with"]})
     out.sort(key=lambda r: (r["you_bought"], -(r["rate_with"] - r["rate_without"])))
     return out[:8]
+
+
+def _investment(dataset, tables, slot, duration, ref) -> dict[str, Any] | None:
+    """Souls owned per item category over the game vs the 4,800 step, against top players on this hero/style."""
+    from .investment import CATEGORIES, INVEST_TABLE, KEY, MILESTONES, curve, near_misses, summary
+
+    items = tables["items"]
+    mine = summary(items.filter(pl.col("player_slot") == slot))
+    if mine.is_empty():
+        return None
+    me = mine.row(0, named=True)
+    pts = curve(items, slot, int(duration))
+    top = dataset.invest_reference(ref) if ref is not None and not ref.is_empty() else pl.DataFrame()
+    cats = []
+    for c in CATEGORIES:
+        col = top[f"inv_{c}_{KEY}_s"] if top.height >= 10 else None
+        cats.append({
+            "category": c, "points": pts[c],
+            "reached": {m: me.get(f"inv_{c}_{m}_s") for m in MILESTONES},
+            "at_1200": me.get(f"inv_{c}_at_1200"),
+            "top_reach": float(col.is_not_null().mean()) if col is not None else None,
+            "top_median_s": float(col.median()) if col is not None and col.drop_nulls().len() else None,
+            "top_at_1200": float(top[f"inv_{c}_at_1200"].median()) if top.height >= 10 else None,
+            "near_misses": near_misses(pts[c]),
+        })
+    return {"key": KEY, "table": INVEST_TABLE, "categories": cats, "first_4800_s": me.get("first_4800_s"),
+            "top_first_median_s": float(top["first_4800_s"].median()) if top.height >= 10 and top["first_4800_s"].drop_nulls().len() else None,
+            "top_games": top.height}
+
+
+def _time_use(dataset, tables, slot, ref, peer_ref) -> dict[str, Any] | None:
+    """Share of each phase in each activity: you vs top players on this hero (and your level), averaged over games."""
+    from .activity import ACTIVITIES, ACTIVITY_LABELS, PRODUCTIVE
+    from .analysis import ACTIVITY_PHASES, activity_shares
+
+    am = tables.get("activity_minutes")
+    if am is None or am.is_empty():
+        return None
+    mine = activity_shares(am.filter(pl.col("player_slot") == slot))
+    refs = {"top": dataset.activity_reference(ref) if ref is not None and not ref.is_empty() else pl.DataFrame(),
+            "level": dataset.activity_reference(peer_ref) if peer_ref is not None and not peer_ref.is_empty() else pl.DataFrame()}
+    cols = list(ACTIVITIES) + ["grouped_share"]
+    phases = []
+    for name, lo, _ in ACTIVITY_PHASES:
+        m = mine.filter(pl.col("phase") == name)
+        if m.is_empty() or m["seconds"][0] < 120:
+            continue
+        row: dict[str, Any] = {"phase": name, "you": {c: m[c][0] for c in cols}}
+        for key, frame in refs.items():
+            f = frame.filter(pl.col("phase") == name) if not frame.is_empty() else frame
+            row[key] = {c: float(f[c].mean()) for c in cols} | {"games": f.height} if f.height >= 10 else None
+        if row["top"]:
+            diffs = [(a, row["you"][a] - row["top"][a]) for a in ACTIVITIES]
+            row["biggest"] = [{"activity": a, "diff": d} for a, d in sorted(diffs, key=lambda x: -abs(x[1]))[:3] if abs(d) >= 0.03]
+        for k in ("you", "top", "level"):
+            if row.get(k):
+                row[k]["productive"] = sum(row[k][a] for a in PRODUCTIVE)
+        phases.append(row)
+    return {"activities": list(ACTIVITIES), "labels": ACTIVITY_LABELS, "productive": list(PRODUCTIVE), "phases": phases}
+
+
+def _threats(dataset, assets, tables, slot, hero_id) -> dict[str, Any]:
+    from .counterplay import match_threats
+
+    cp = dataset.counterplay()
+    if cp is None:
+        return {"threats": [], "available": False}
+    names = {i: m.name for i, m in assets.items.items()}
+    return match_threats(cp, tables, slot, hero_id, names)
 
 
 def _damage_taken(feats, my_items, assets, ref) -> dict[str, Any]:

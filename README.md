@@ -9,7 +9,7 @@ second, along with item buy/sell times and soul sources.
 ```sh
 uv sync
 cp .env.example .env     # then fill in what you want (all optional)
-uv run pytest            # 40 tests, offline (fixture = a real match, trimmed)
+uv run pytest            # 60 tests, offline (fixture = a real match, trimmed)
 ```
 
 Settings in `.env` (gitignored):
@@ -70,6 +70,8 @@ uv run deadlock-helper serve        # http://127.0.0.1:8765, opens a browser tab
   - Your win rate against each enemy, and how often you win the lane against them.
   - The playstyle and published builds that did best against that lineup.
   - Items players buy more often against those heroes, flagged when you usually skip them.
+  - What the lineup brings: stuns and silences, healing, spirit vs bullet damage, estimated from what those
+    heroes usually do, with the items top players buy against it.
   - Numbers to aim for (souls at 10:00, when to leave lane, item timings), next to your usual ones.
   - Reminders from your own games on that hero.
 - **Review** (open from a game), in tabs:
@@ -77,11 +79,25 @@ uv run deadlock-helper serve        # http://127.0.0.1:8765, opens a browser tab
   - **Fights:** every team fight, with what you were doing (fought / died first / dead / not there) and the result.
   - **Deaths:** each with replay links.
   - **Items:** core items skipped or late, counter-items, resists vs damage taken.
+  - **Threats:** what the enemy did to you (CC by type and hero, healing, damage mix, resist stacked
+    against your damage), who did it with which items, and whether you bought the answer and when.
+  - **Time:** what you were doing in each phase (fighting, farming, objectives, in lane, moving, idle)
+    next to top players and players at your level, and how often a teammate was nearby.
   - **All numbers.**
-- **Replay:** every player's position each second, with trails. Click a player to follow them
+- **Replay:** every player's position each second, with trails. Map layers: camps (from their spawn time;
+  ringed while a team farms them, dimmed for 90 s after), the mid-boss while alive, bridge power-ups
+  (hidden once a hero steps on them, inferred; respawn assumed every 5 minutes), urn spawns, pads and rifts. Click a player to follow them
   and see their inventory by category. `?t=900` opens at 15:00, `?slot=` preselects a player.
+- **Counter-items:**
+  - **Threat → answer:** for each threat, how often top players buy the answer when it's high vs otherwise,
+    compared within the same hero, with the usual timing.
+  - **Buy vs buy:** pick an item. "An enemy bought it" lists what players buy in the 8 minutes after;
+    "you bought it" lists what the enemy team buys in answer (Bullet Lifesteal → Healbane 28% vs 2%).
 - **Pro matches:** recent high-level games, filtered by hero or by number of leaderboard players.
 - **Heroes**, in tabs per hero:
+  - **Top players:** leaderboard players with 6+ games on the hero, by ladder rank or by (shrunk) win rate
+    on it, with their usual style and build, the numbers where they differ most from other players of the
+    hero, signature items, and replays.
   - **Playstyles:** 3–6 per hero, in two levels:
     - **families**, the main split (gun / spirit / tanky);
     - **variants** inside a family (jungles early, roams, which ability is maxed, signature item).
@@ -93,7 +109,8 @@ uv run deadlock-helper serve        # http://127.0.0.1:8765, opens a browser tab
     opponents at 10:00), early items bought more in that matchup, and how won lanes differed.
     Each build page has the author's plan section by section, author notes, how many of
     its players bought each item, what they add, and replays.
-  - a movement curve: share of each minute in own lane, other lanes, jungle, base or dead;
+  - a movement curve: share of each minute by activity (team fight, trading, objectives, farming, in lane,
+    moving, base, idle, dead) or by place (own lane, other lanes, jungle, base);
   - when each item is bought (median and middle half);
   - what changes when the enemy has a given hero or item.
   - Switch between everyone and leaderboard players only.
@@ -143,6 +160,9 @@ or directly with polars or DuckDB (`SELECT * FROM 'data/tables/items/*.parquet'`
 | `zone_minutes` | player × minute | seconds in each zone and in each combat type, which makes good model features |
 | `objectives` | structure | Guardian / Walker / Base Guardian / Shrine / Patron: owner, lane, destroyed time |
 | `damage` | dealer → target × stat × source | damage, lethal, healing, crowd control; source kind bullet / ability / melee / item |
+| `sources` | dealer → target × stat × named source | damage / healing / heal prevented / CC by type (ms) / damage absorbed by resist or barrier; `first_s` = first 3-min sample with a value |
+| `activity_minutes` | player × minute | seconds in each activity (`activity.py`) and with a teammate within 2,500 units |
+| `player_extra` | player in match | structures lost while dead, deaths before the enemy mid-boss, won team fights turned into objectives, fights missed while farming / joined late, and the game's own counters (unspent souls over time, power-ups, parries) (`impact.py`) |
 | `fights` | fight | skirmish or team fight: time, place, heroes per side, deaths, winner (`fights.py`) |
 | `player_features` | player in match | ~70 metrics used for benchmarks, playstyles and reviews (`features.py`) |
 
@@ -168,6 +188,25 @@ Zones (`geometry.ZONES`): `dead, base_own, base_enemy, lane_own, lane_other, jun
     bought it at any point in the match.
   - Rows are sorted by a two-proportion z-score, so a big change on a tiny sample doesn't top the list.
   - "Win rate when bought" is confounded: rich teams buy more.
+- **Counter-items** (`counterplay.py`):
+  - Items are grouped by their properties (status resist, anti-heal, spirit/bullet shred, resist,
+    stun/silence), plus a few by class name (Reactive Barrier, Dispel Magic, Cursed Relic), so renames don't break it.
+  - Threats are measured on the enemy side (CC the enemy team put on your team, the enemy's damage mix,
+    resist items they had by 20:00), because your own answer lowers your personal numbers (status
+    resist shortens your stuns). Reviews show both.
+  - Buy vs buy counts only purchases in the 8 minutes after the trigger, uses games still running then,
+    and compares within each hero before pooling. Without that, late items look like answers to everything.
+- **Soul Urn:** not measured. Matches don't record urn carriers or deliveries, and heroes at the six spawn
+  points after each urn spawn barely differ from any other minute (the spawns sit next to lanes).
+- **Fight measures checked against wins:** won fights turned into objectives (winners 70%, losers 40%) and
+  structures lost while dead (1.0 vs 4.6) separate wins clearly; fights missed while farming and late joins
+  don't (winners do slightly more), so reviews show them without a verdict. "Souls held unspent" is the
+  game's own counter divided by income, since richer players simply hold more.
+- **Activities:** a second spent shooting troopers next to a standing enemy Guardian or Walker, in the enemy
+  base or in the mid-boss pit is "objectives". Hero combat outside team fights is "trading / skirmish",
+  which in lane early on is trading with the lane opponent. Out of combat in a lane is "in lane, no fight".
+- **New tables on old data:** `build` backfills `sources` and `activity_minutes` for parts built before they
+  existed (from raw files and the built positions), so no `--rebuild` is needed.
 - **Protected players:** players who opted out of tracking (HTTP 403) are skipped and cached as empty.
 - **Your level:** matchmaking pairs similar players, so the other 11 players in your games
   are around your level, and so are their other recent games.

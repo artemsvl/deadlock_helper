@@ -28,7 +28,7 @@ from .review import build_review
 from .tooltips import item_tooltip
 
 WEB_DIR = Path(__file__).parent / "web"
-REVIEW_FORMAT = 7  # bump when review/playstyle logic changes so cached reviews are rebuilt
+REVIEW_FORMAT = 13  # bump when review/playstyle logic changes so cached reviews are rebuilt
 
 
 def _json(obj: Any) -> Response:
@@ -60,6 +60,8 @@ def build_meta(paths: Paths, geom: MapGeometry) -> dict[str, Any]:
             "cost": i.get("cost"),
             "icon": i.get("shop_image_webp") or i.get("shop_image") or i.get("image_webp") or i.get("image"),
             "tip": item_tooltip(i),
+            # in the current shop (unreleased / retired entries stay listed for old matches)
+            "shop": bool(i.get("shopable")) and not i.get("disabled"),
         }
         for i in raw_items
         if i.get("type") == "upgrade"
@@ -82,7 +84,81 @@ def build_meta(paths: Paths, geom: MapGeometry) -> dict[str, Any]:
     }
 
 
-def replay_payload(tables: dict[str, pl.DataFrame]) -> dict[str, Any]:
+CAMP_SPAWN_S = {"weak": 120, "medium": 300, "strong": 480, "vault": 480}  # first spawn (docs/game-knowledge.md)
+CAMP_NEAR = 1300.0  # fighting neutrals this close to a camp = farming that camp
+
+
+def map_objects(map_asset: dict[str, Any]) -> dict[str, Any]:
+    """Static map objects for the replay: camps (with their minimap icons), power-ups, urn, rifts, mid-boss pit."""
+    from .fights import MIDBOSS_POS
+
+    e = map_asset.get("entities") or {}
+    xy = lambda o: [round(o["position"][0]), round(o["position"][1])]  # noqa: E731
+    return {
+        "camps": [{"kind": c.get("kind"), "xy": xy(c), "icon": c.get("icon"), "spawn_s": CAMP_SPAWN_S.get(c.get("kind"), 120)}
+                  for c in map_asset.get("neutral_camps") or []],
+        "powerups": [xy(o) for o in e.get("bridge_buffs") or []],
+        "urn_spawns": [xy(o) for o in e.get("soul_urn_spawns") or []],
+        "urn_pads": [xy(o) for o in e.get("soul_urn_pads") or []],
+        "rifts": [xy(o) for o in e.get("unstable_rifts") or []],
+        "midboss": [round(MIDBOSS_POS[0]), round(MIDBOSS_POS[1])],
+    }
+
+
+def camp_farming(tables: dict[str, pl.DataFrame], camps: list[dict[str, Any]]) -> list[list[int]]:
+    """[camp index, start s, end s, team] for each stretch a team fought neutrals next to a camp."""
+    import numpy as np
+
+    pos = tables["positions"].filter(pl.col("combat_type") == 3).join(tables["players"].select("player_slot", "team"), on="player_slot")
+    if pos.is_empty() or not camps:
+        return []
+    cx = np.array([c["xy"][0] for c in camps], dtype=np.float32)
+    cy = np.array([c["xy"][1] for c in camps], dtype=np.float32)
+    x, y = pos["x"].to_numpy()[:, None], pos["y"].to_numpy()[:, None]
+    d = np.hypot(x - cx, y - cy)
+    near = d.min(axis=1) <= CAMP_NEAR
+    camp = d.argmin(axis=1)
+    hits = sorted(set(zip(camp[near].tolist(), pos["team"].to_numpy()[near].tolist(), pos["t"].to_numpy()[near].tolist())))
+    out: list[list[int]] = []
+    for ci, team, t in hits:  # merge seconds into stretches (gaps up to 10 s)
+        if out and out[-1][0] == ci and out[-1][3] == team and t - out[-1][2] <= 10:
+            out[-1][2] = t
+        else:
+            out.append([ci, t, t, team])
+    return [o for o in out if o[2] - o[1] >= 3]
+
+
+POWERUP_FIRST_S = 300
+POWERUP_EVERY_S = 300  # assumed respawn cycle (5:00 spawn, stronger "tier-2" buffs at 10:00)
+POWERUP_REACH = 200.0  # a hero this close to the spot picks it up
+
+
+def powerup_pickups(tables: dict[str, pl.DataFrame], spots: list[list[int]], duration: int) -> list[list[int]]:
+    """[spot index, spawn s, picked-up s, team]: the first living hero on the spot after each spawn (inferred)."""
+    import numpy as np
+
+    pos = tables["positions"].filter(pl.col("health") > 0).join(tables["players"].select("player_slot", "team"), on="player_slot")
+    if pos.is_empty() or not spots:
+        return []
+    t, x, y, team = (pos[c].to_numpy() for c in ("t", "x", "y", "team"))
+    out = []
+    for i, (sx, sy) in enumerate(spots):
+        on = (x - sx) ** 2 + (y - sy) ** 2 <= POWERUP_REACH ** 2
+        ts, teams = t[on], team[on]
+        order = np.argsort(ts)
+        ts, teams = ts[order], teams[order]
+        spawn = POWERUP_FIRST_S
+        while spawn <= duration:
+            k = np.searchsorted(ts, spawn)
+            if k >= len(ts):
+                break
+            out.append([i, spawn, int(ts[k]), int(teams[k])])
+            # next one spawns at the first cycle mark after the pickup
+            spawn = POWERUP_FIRST_S + ((int(ts[k]) - POWERUP_FIRST_S) // POWERUP_EVERY_S + 1) * POWERUP_EVERY_S
+    return out
+
+
+def replay_payload(tables: dict[str, pl.DataFrame], map_asset: dict[str, Any] | None = None) -> dict[str, Any]:
     match = tables["matches"].row(0, named=True)
     pos = tables["positions"].sort("player_slot", "t")
     positions = {}
@@ -130,7 +206,19 @@ def replay_payload(tables: dict[str, pl.DataFrame]) -> dict[str, Any]:
             [r["start_s"], r["end_s"], r["winner"]]
             for r in tables["fights"].filter(pl.col("team_fight")).iter_rows(named=True)
         ] if "fights" in tables else [],
+        **({"map_objects": (mo := map_objects(map_asset)), "camp_farming": camp_farming(tables, mo["camps"]),
+            "powerup_pickups": powerup_pickups(tables, mo["powerups"], int(match["duration_s"] or 0))} if map_asset else {}),
     }
+
+
+class _NoCacheStatic(StaticFiles):
+    """The UI's own JS/CSS: browsers must revalidate (cheap 304s), or a stale ES module from before an
+    update breaks every import of a new export and the page stays blank."""
+
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
 
 
 def create_app(paths: Paths) -> FastAPI:
@@ -154,7 +242,7 @@ def create_app(paths: Paths) -> FastAPI:
         tables = extract_match(doc, geom, assets, leaderboard())
         if tables["positions"].is_empty():
             raise HTTPException(404, f"match {match_id} has no position data")
-        payload = replay_payload(tables)
+        payload = replay_payload(tables, assets.map)
         payload["midboss"] = [[m.get("destroyed_time_s"), m.get("team_killed"), m.get("team_claimed")]
                               for m in doc["match_info"].get("mid_boss") or [] if m.get("destroyed_time_s")]
         return json.dumps(payload, default=str, separators=(",", ":"))
@@ -194,6 +282,27 @@ def create_app(paths: Paths) -> FastAPI:
         dataset.refresh()
         return _json(dataset.counters(hero_id, kind, int(raw_id), top))
 
+    @app.get("/api/counterplay")
+    def get_counterplay(hero_id: int | None = None, top: bool = False) -> Response:
+        """Threat -> answer table: how often players buy each answer when the enemy brings that threat."""
+        dataset.refresh()
+        cp = dataset.counterplay()
+        if cp is None:
+            raise HTTPException(404, "no `sources` table yet: run `deadlock-helper build`")
+        return _json({"threats": cp.threat_answers(hero_id, top), "tags": {str(i): sorted(t) for i, t in cp.tags.items()}})
+
+    @app.get("/api/counterplay/responses")
+    def get_responses(item: int, side: str = "enemy", hero_id: int | None = None, top: bool = False) -> Response:
+        """Buy vs buy: items bought more often after `item` appears (side=enemy: an enemy bought it;
+        side=self: you bought it, responses are the enemy team's purchases)."""
+        if side not in ("enemy", "self"):
+            raise HTTPException(400, "side must be enemy or self")
+        dataset.refresh()
+        cp = dataset.counterplay()
+        if cp is None:
+            raise HTTPException(404, "no `sources` table yet: run `deadlock-helper build`")
+        return _json(cp.responses(item, side, hero_id, top))
+
     @app.get("/api/heroes/{hero_id}/styles")
     def get_styles(hero_id: int, top: bool = False) -> Response:
         dataset.refresh()
@@ -219,6 +328,11 @@ def create_app(paths: Paths) -> FastAPI:
     def get_lane_detail(hero_id: int, enemy: int, top: bool = False) -> Response:
         dataset.refresh()
         return _json(dataset.lane_matchup_detail(hero_id, enemy, top))
+
+    @app.get("/api/heroes/{hero_id}/top-players")
+    def get_top_players(hero_id: int) -> Response:
+        dataset.refresh()
+        return _json(dataset.hero_top_players(hero_id))
 
     @app.get("/api/heroes/{hero_id}/builds")
     def get_hero_builds(hero_id: int) -> Response:
@@ -376,7 +490,7 @@ def create_app(paths: Paths) -> FastAPI:
             if review is None:
                 doc = load_or_fetch(paths, match_id)
                 tables = extract_match(doc, geom, assets, leaderboard())
-                review = json.loads(json.dumps(build_review(dataset, assets, geom, tables, account_id), default=str))
+                review = json.loads(json.dumps(build_review(dataset, assets, geom, tables, account_id, doc["match_info"]), default=str))
                 patterns.save_review(paths, match_id, account_id, version, review)
             review_cache[key] = review
         return review_cache[key]
@@ -460,7 +574,7 @@ def create_app(paths: Paths) -> FastAPI:
             raise HTTPException(503, str(e)) from e
 
     app.mount("/assets", StaticFiles(directory=paths.assets), name="assets")
-    app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="web")
+    app.mount("/", _NoCacheStatic(directory=WEB_DIR, html=True), name="web")
     return app
 
 

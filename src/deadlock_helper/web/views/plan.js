@@ -2,6 +2,7 @@
 // and get the playstyle, builds, counter-items and numbers that worked against that lineup,
 // plus reminders from your own games.
 import { api, clock, fmtValue, getMeta, h, heroBanner, heroName, itemIcon, pct, rateRange, shopCard, souls } from "../ui.js";
+import { threatList } from "./counterplay.js";
 
 const MAX_ENEMIES = 6;
 
@@ -223,9 +224,20 @@ function planView(meta, plan, patterns, enemies, lane = [], styleParam = null) {
     out.push(h("section", { class: "window" },
       h("header", { class: "window-title" }, h("h2", {}, "In-game builds"), h("small", {}, "Published builds players of this hero picked")),
       h("ul", { class: "window-body build-list" }, plan.builds.map((b) =>
-        h("li", {}, h("a", { href: `#/builds/${b.hero_build_id}` }, b.name),
+        h("li", {}, h("a", { href: `#/builds/${b.hero_build_id}` }, b.name), h("span", { class: "muted small" }, ` ID ${b.hero_build_id} `),
           h("span", { class: "muted small" }, `${b.games} games, ${pct(b.win_rate)} won `, rateRange(b.win_rate_ci, b.games)),
           enemies.length ? h("span", { class: `edge ${edgeClass(b.edge)}` }, edgeText(b.edge)) : null)))));
+  }
+
+  // Threats this lineup brings
+  if (enemies.length && plan.threats?.length) {
+    out.push(h("section", { class: "window" },
+      h("header", { class: "window-title" }, h("h2", {}, "What they bring"),
+        h("small", {}, "From what these heroes usually do in top players' games")),
+      h("div", { class: "window-body" }, threatList(meta, plan.threats, "plan"),
+        h("p", { class: "small muted", style: { marginTop: "0.6rem" } },
+          "Whether they stack resists against you only shows during the game: check the ",
+          h("a", { href: "#/counters" }, "buy-vs-buy"), " page for what to answer each item with."))));
   }
 
   // Counter-items

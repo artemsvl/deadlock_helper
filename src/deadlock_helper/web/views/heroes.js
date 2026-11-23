@@ -1,5 +1,5 @@
 // Hero grid and hero detail: movement by minute, item timings, buys against an enemy.
-import { api, clock, cssVar, getMeta, h, heroBanner, heroIcon, heroName, heroVars, itemIcon, loadPlot, nameArt, pct, plotStyle, rateRange, shopCard, SLOT_VARS, souls, sortableTable, swatch, tabs, tilt, ZONE_VARS } from "../ui.js";
+import { ACTIVITY_LABEL, ACTIVITY_ORDER, activityColor, api, clock, investCards, itemTimeline, slotLegend, cssVar, getMeta, h, heroBanner, heroIcon, heroName, heroVars, itemIcon, loadPlot, nameArt, pct, plotStyle, rateRange, segmented, shopCard, SLOT_VARS, souls, sortableTable, swatch, tabs, tilt, ZONE_VARS } from "../ui.js";
 
 
 const SORTS = [
@@ -9,7 +9,7 @@ const SORTS = [
   ["name", "Name", null],
 ];
 
-const HERO_TABS = [["styles", "Playstyles"], ["builds", "Builds"], ["lanes", "Lanes"], ["items", "Item timings"], ["movement", "Movement"], ["counters", "Against enemies"]];
+const HERO_TABS = [["styles", "Playstyles"], ["players", "Top players"], ["builds", "Builds"], ["lanes", "Lanes"], ["items", "Item timings"], ["movement", "Movement"], ["counters", "Against enemies"]];
 const audience = (top) => (top ? "leaderboard players" : "players in these matches");
 const topParam = (top) => (top ? "?top=1" : "");
 
@@ -102,24 +102,45 @@ export async function renderHero(view, heroId, params) {
   try { Plot = await loadPlot(); } catch (err) { console.error(err); }
   const chartFallback = h("p", { class: "error" }, "Charts need the Observable Plot library from jsdelivr.net, which didn't load. Check the connection and reload.");
 
-  // movement
+  // movement: where they stand, or what they are doing
   const zones = meta.zones;
   const zoneColors = zones.map((z) => cssVar(ZONE_VARS[z]));
+  const acts = ACTIVITY_ORDER;
+  const actColors = acts.map(activityColor);
+  const actCurve = (d.activity_curve ?? []).map((r) => ({ ...r, zone: ACTIVITY_LABEL[r.activity] }));
+  const actLabels = acts.map((a) => ACTIVITY_LABEL[a]);
+  const views = {
+    what: actCurve.length && Plot ? h("div", {},
+      h("div", { class: "legend", style: { marginBottom: "0.4rem" } }, actLabels.map((z, i) => h("span", {}, swatch(actColors[i]), z))),
+      h("div", { class: "chart" }, movementChart(Plot, actCurve, actLabels, actColors))) : h("p", { class: "empty" }, "No activity data yet: run `deadlock-helper build`."),
+    where: !d.curve.length ? h("p", { class: "empty" }, "Not enough games with position data to draw this yet.")
+      : Plot ? h("div", {},
+        h("div", { class: "legend", style: { marginBottom: "0.4rem" } }, zones.map((z, i) => h("span", {}, swatch(zoneColors[i]), z))),
+        h("div", { class: "chart" }, movementChart(Plot, d.curve, zones, zoneColors))) : chartFallback,
+  };
+  const holder = h("div", {}, views.what);
+  const viewToggle = segmented([["what", "What they were doing"], ["where", "Where they were"]], "what", (v) => {
+    holder.replaceChildren(views[v]);
+    for (const b of viewToggle.querySelectorAll("button")) b.setAttribute("aria-pressed", String(b.textContent === (v === "what" ? "What they were doing" : "Where they were")));
+  }, "Chart");
   const movement = h("section", {},
-    h("p", { class: "lede" }, `Share of each game minute across ${d.games} games, by where ${name} was standing.`),
-    h("div", { class: "legend", style: { marginBottom: "0.4rem" } }, zones.map((z, i) => h("span", {}, swatch(zoneColors[i]), z))),
-    !d.curve.length ? h("p", { class: "empty" }, "Not enough games with position data to draw this yet.")
-      : Plot ? h("div", { class: "chart" }, movementChart(Plot, d.curve, zones, zoneColors)) : chartFallback);
+    h("p", { class: "lede" }, `Share of each game minute across ${d.games} games. "What" sorts each second into fighting, farming, `,
+      "pushing, moving or idle; \"in lane, no fight\" is time in a lane between fights and last hits."),
+    h("div", { style: { margin: "0.4rem 0 0.8rem" } }, viewToggle),
+    holder);
 
   // items
   const timingRows = d.items.filter((i) => i.rate >= 0.12 && meta.items[i.item_id]).sort((a, b) => a.median_min - b.median_min).slice(0, 30);
-  const slotColors = Object.fromEntries(Object.entries(SLOT_VARS).map(([k, v]) => [k, cssVar(v)]));
   const itemsSection = h("section", { class: "section" },
     h("p", { class: "lede" },
       "Dot = median purchase time, sized by how many buy it. Line = middle half of purchase times. Items bought by at least 12% of players."),
-    h("div", { class: "legend", style: { marginBottom: "0.4rem" } },
-      Object.entries(slotColors).map(([slot, c]) => h("span", {}, swatch(c), slot))),
-    Plot && timingRows.length ? h("div", { class: "chart" }, timingChart(Plot, timingRows, meta, slotColors)) : (Plot ? null : chartFallback),
+    slotLegend(),
+    Plot && timingRows.length ? h("div", { class: "chart" }, itemTimeline(Plot, timingRows, meta)) : (Plot ? null : chartFallback),
+    d.invest ? h("div", { style: { marginTop: "1.4rem" } },
+      h("h3", { class: "sub" }, "Investment: reaching 4,800 in a category"),
+      h("p", { class: "small muted", style: { margin: "0 0 0.6rem", maxWidth: "70ch" } },
+        "The shop gives a bonus for the souls you have in items of each category, and it jumps at 4,800: weapon damage goes from +18% to +46%, health from +20% to +38%, spirit power from +19 to +38. Selling an item takes its share away."),
+      investCards(d.invest)) : null,
     h("details", { style: { marginTop: "1rem" } },
       h("summary", { style: { cursor: "pointer", color: "var(--bone-2)" } }, `All ${d.items.length} items as a table`),
       itemsTable(d.items, meta)));
@@ -150,7 +171,7 @@ export async function renderHero(view, heroId, params) {
       counterBody.replaceChildren(h("p", { class: "error" }, `Couldn't compare: ${err.message}`));
     }
   }
-  const panes = { styles: () => stylesSection, items: () => itemsSection, movement: () => movement, counters: () => counters,
+  const panes = { players: () => topPlayersSection(heroId, meta, name), styles: () => stylesSection, items: () => itemsSection, movement: () => movement, counters: () => counters,
     builds: () => buildsSection(heroId, meta, name), lanes: () => lanesSection(heroId, meta, name, top) };
   view.style.setProperty("--hero", meta.heroes[heroId]?.color ?? "");
   view.replaceChildren(head, tabBar, panes[tab]());
@@ -187,30 +208,6 @@ function movementChart(Plot, curve, zones, zoneColors) {
   });
 }
 
-function timingChart(Plot, rows, meta, slotColors) {
-  const label = (r) => meta.items[r.item_id].name;
-  const color = (r) => slotColors[meta.items[r.item_id].slot] ?? cssVar("--bone-3");
-  return Plot.plot({
-    width: 900, height: rows.length * 24 + 50, marginLeft: 180, marginBottom: 36,
-    style: plotStyle(),
-    x: { label: "Game minute", labelAnchor: "center", labelArrow: "none", grid: true, nice: true },
-    y: { domain: rows.map(label), label: null },
-    r: { range: [3, 9], domain: [0, 1] },
-    marks: [
-      Plot.ruleY(rows, { y: label, x1: "q1_min", x2: "q3_min", stroke: color, strokeWidth: 2, strokeOpacity: 0.55 }),
-      Plot.dot(rows, { y: label, x: "median_min", r: "rate", fill: color, stroke: cssVar("--soot"), strokeWidth: 2 }),
-      Plot.tip(rows, Plot.pointer({
-        y: label, x: "median_min",
-        title: (r) => [
-          label(r),
-          `Bought by ${pct(r.rate)} of players`,
-          `Median time ${clock(r.median_min * 60)}, middle half ${clock(r.q1_min * 60)} to ${clock(r.q3_min * 60)}`,
-          `Win rate when bought ${pct(r.win_rate)}, otherwise ${pct(r.win_rate_without)}`,
-        ].join("\n"),
-      })),
-    ],
-  });
-}
 
 function itemsTable(items, meta) {
   const rows = items.filter((i) => meta.items[i.item_id]);
@@ -295,10 +292,12 @@ function playstylesSection(data, meta, heroNameText) {
         h("div", {}, h("dt", {}, "Other lanes, 10–20"), h("dd", {}, pct(p.other_lane_10_20))),
         h("div", {}, h("dt", {}, "At objectives"), h("dd", {}, pct(p.objective_presence)))),
       s.builds.length ? h("div", { class: "row" }, h("span", {}, "In-game builds"),
-        h("span", {}, s.builds.map((b, i) => [i ? "; " : "", h("a", { href: `#/builds/${b.build_id}` }, b.name), ` (${b.players})`]))) : null,
+        h("ul", { class: "style-builds" }, s.builds.map((b) => h("li", {},
+          h("a", { href: `#/builds/${b.build_id}`, title: b.name }, b.name),
+          h("span", { class: "n" }, `${b.players} players`))))) : null,
       s.examples.length ? h("div", { class: "row" }, h("span", {}, "Replays"),
         h("span", { class: "actions" }, s.examples.map((e, i) =>
-          h("a", { href: `#/match/${e.match_id}?t=${Math.max(0, (e.left_lane_s ?? 300) - 20)}&slot=${e.player_slot}` }, `Game ${i + 1}`)))) : null);
+          h("a", { class: "chip", href: `#/match/${e.match_id}?t=${Math.max(0, (e.left_lane_s ?? 300) - 20)}&slot=${e.player_slot}` }, `Game ${i + 1}`)))) : null);
   };
   for (const fam of families) {
     section.append(h("div", { class: "family" },
@@ -311,6 +310,54 @@ function playstylesSection(data, meta, heroNameText) {
   return section;
 }
 
+
+// ------------------------------------------------------------------ top players tab
+const TRAIT_FMT = { souls: (v) => souls(v), pct: (v) => pct(v), time: (v) => clock(v), count: (v) => (Math.round(v * 10) / 10).toString(), number: (v) => Math.round(v).toLocaleString() };
+
+function topPlayersSection(heroId, meta, heroNameText) {
+  const body = h("div", {}, h("p", { class: "loading" }, "Loading players…"));
+  let order = "rank";
+  let data = null;
+  const render = () => {
+    const list = [...data.players].sort((a, b) => order === "rank" ? (a.rank - b.rank) : (b.score - a.score)).slice(0, 10);
+    body.replaceChildren(h("ol", { class: "top-players" }, list.map((p) => {
+      const trait = (t) => h("li", {}, h("b", {}, t.label), ` ${TRAIT_FMT[t.unit](t.value)}`, h("span", { class: "muted" }, ` (typical ${TRAIT_FMT[t.unit](t.typical)})`));
+      return h("li", { class: "tp-card" },
+        h("div", { class: "tp-head" },
+          h("div", {},
+            h("h3", {}, p.name ?? `Player ${p.account_id}`),
+            h("div", { class: "small muted" }, `#${p.rank} ${p.region ?? ""} leaderboard`)),
+          h("div", { class: "tp-stats" },
+            h("span", {}, h("b", {}, p.games), " games"),
+            h("span", {}, h("b", {}, pct(p.win_rate)), " won ", rateRange(p.win_rate_ci, p.games)))),
+        p.style ? h("p", { class: "small" }, "Mostly ", h("b", {}, p.style), ` (${pct(p.style_share)} of games)`,
+          p.build ? [", build ", h("a", { href: `#/builds/${p.build.build_id}` }, p.build.name), ` (${p.build.games} games)`] : null) : null,
+        p.traits.length ? h("ul", { class: "tp-traits small" }, p.traits.map(trait)) : h("p", { class: "small muted" }, "Plays close to the typical numbers for this hero."),
+        p.signature.length ? h("div", { class: "tp-sig" }, h("span", { class: "small muted" }, "Buys more than others"),
+          h("div", { class: "icons" }, p.signature.map((x) => itemIcon(meta, x.item_id,
+            `${meta.items[x.item_id]?.name}: in ${pct(x.rate)} of their games (${pct(x.hero_rate)} for others), median ${clock(x.median_s)}`)))) : null,
+        h("div", { class: "tp-links small" },
+          h("a", { href: `#/player/${p.account_id}` }, "Their games"),
+          p.recent.map((g, i) => h("a", { class: "chip", href: `#/match/${g.match_id}?slot=${g.player_slot}` }, `Replay ${i + 1}${g.won ? ", won" : ""}`))));
+    })));
+  };
+  const toggle = segmented([["rank", "By ladder rank"], ["score", "By results on this hero"]], order, (v) => {
+    order = v;
+    for (const b of toggle.querySelectorAll("button")) b.setAttribute("aria-pressed", String(b.textContent === (v === "rank" ? "By ladder rank" : "By results on this hero")));
+    if (data) render();
+  }, "Order");
+  api(`/api/heroes/${heroId}/top-players`).then((d) => {
+    data = d;
+    if (!d.players.length) { body.replaceChildren(h("p", { class: "empty" }, `No leaderboard player has ${d.min_games ?? 6}+ games on ${heroNameText} in our data yet.`)); return; }
+    render();
+  }).catch((err) => body.replaceChildren(h("p", { class: "error" }, `Couldn't load players: ${err.message}`)));
+  return h("section", {},
+    h("p", { class: "lede", style: { marginBottom: "0.8rem" } },
+      `Leaderboard players with 6+ ${heroNameText} games in our data, and what stands out in how they play it compared with everyone else on ${heroNameText}. ` +
+      "Ladder rank is per region and for the player overall, not for this hero; \"results on this hero\" pulls each win rate toward the hero's average so a few lucky games can't top the list."),
+    h("div", { style: { margin: "0 0 1rem" } }, toggle),
+    body);
+}
 
 // ------------------------------------------------------------------ builds tab
 function buildsSection(heroId, meta, heroNameText) {
@@ -326,7 +373,7 @@ function buildsSection(heroId, meta, heroNameText) {
     }
     body.replaceChildren(h("div", { class: "build-rows" }, rows.map((b) =>
       h("a", { class: "build-row", href: `#/builds/${b.build_id}` },
-        h("span", { class: "bname" }, b.name),
+        h("span", { class: "bname" }, b.name, h("div", { class: "bid" }, `ID ${b.build_id}`)),
         h("span", { class: "icons hide-sm" }, b.items.slice(0, 8).map((i) => itemIcon(meta, i))),
         h("span", {}, h("div", { class: "big" }, b.games), h("div", { class: "small muted" }, "games")),
         h("span", {}, h("div", { class: "big" }, pct(b.win_rate)), h("div", { class: "small muted" }, "won ", rateRange(b.win_rate_ci, b.games))),

@@ -47,6 +47,9 @@ def built_match_ids(paths: Paths) -> set[int]:
     return set(scan(paths, "matches").select("match_id").collect()["match_id"].to_list())
 
 
+MIN_FREE_BUILD_BYTES = 1_000_000_000
+
+
 def build(paths: Paths, *, rebuild: bool = False, batch_size: int = 200) -> int:
     if rebuild and paths.tables.exists():
         shutil.rmtree(paths.tables)
@@ -63,6 +66,9 @@ def build(paths: Paths, *, rebuild: bool = False, batch_size: int = 200) -> int:
 
     built = 0
     for start in range(0, len(todo), batch_size):
+        if shutil.disk_usage(paths.root).free < MIN_FREE_BUILD_BYTES:
+            print(f"  ! less than {MIN_FREE_BUILD_BYTES / 1e9:.1f} GB free on disk - stopping the build")
+            break
         batch = todo[start : start + batch_size]
         frames: dict[str, list[pl.DataFrame]] = defaultdict(list)
         for f in batch:
@@ -81,7 +87,79 @@ def build(paths: Paths, *, rebuild: bool = False, batch_size: int = 200) -> int:
             _write(paths.table_dir(name) / f"{part}.parquet", frames[name])
         built += len(frames["matches"])
         print(f"  built {start + len(batch)}/{len(todo)}")
+    backfill(paths)
     return built
+
+
+# Tables added after older parts were built, computed per part from the raw matches or the built tables.
+def _sources_part(paths: Paths, stem: str, ids: list[int]) -> pl.DataFrame | None:
+    from .features import SOURCE_SCHEMA, sources_table
+
+    frames = []
+    for m in ids:
+        f = paths.raw_file(int(m))
+        if not f.exists():
+            continue
+        try:
+            info = json.loads(gzip.decompress(f.read_bytes()))["match_info"]
+            frames.append(sources_table(int(info["match_id"]), info))
+        except Exception as e:  # one bad file must not stop the backfill
+            print(f"  ! {f.name}: {e!r}")
+    # an empty part marks the stem as done when its raw files are gone
+    return pl.concat(frames, how="vertical_relaxed") if frames else pl.DataFrame(schema=SOURCE_SCHEMA)
+
+
+def _activity_part(paths: Paths, stem: str, ids: list[int]) -> pl.DataFrame | None:
+    from .activity import activity_minutes
+
+    part = lambda t: pl.read_parquet(paths.table_dir(t) / f"{stem}.parquet")  # noqa: E731
+    if not (paths.table_dir("positions") / f"{stem}.parquet").exists():
+        return None
+    geom = MapGeometry.from_asset(Assets.load(paths, with_minimap=False).map)
+    fights = part("fights") if (paths.table_dir("fights") / f"{stem}.parquet").exists() else pl.DataFrame()
+    return activity_minutes(part("positions"), part("players"), fights, part("objectives"), geom.objective_positions)
+
+
+def _extra_part(paths: Paths, stem: str, ids: list[int]) -> pl.DataFrame | None:
+    from .impact import EXTRA_SCHEMA, player_extra
+
+    names = ("players", "deaths", "objectives", "fights", "positions")
+    if not all((paths.table_dir(t) / f"{stem}.parquet").exists() for t in names):
+        return pl.DataFrame(schema=EXTRA_SCHEMA)
+    parts = {t: pl.read_parquet(paths.table_dir(t) / f"{stem}.parquet").partition_by("match_id", as_dict=True) for t in names}
+    frames = []
+    for m in ids:
+        f = paths.raw_file(int(m))
+        if not f.exists():
+            continue
+        try:
+            info = json.loads(gzip.decompress(f.read_bytes()))["match_info"]
+            tables = {t: parts[t].get((m,), pl.DataFrame()) for t in names}
+            if tables["players"].is_empty() or tables["positions"].is_empty():
+                continue
+            frames.append(player_extra(int(m), info, tables))
+        except Exception as e:  # one bad file must not stop the backfill
+            print(f"  ! {f.name}: {e!r}")
+    return pl.concat(frames, how="vertical_relaxed") if frames else pl.DataFrame(schema=EXTRA_SCHEMA)
+
+
+BACKFILL = {"sources": _sources_part, "activity_minutes": _activity_part, "player_extra": _extra_part}
+
+
+def backfill(paths: Paths) -> int:
+    """Write missing tables for already-built parts (same part name), so a new table needs no full rebuild."""
+    done = 0
+    for table, fn in BACKFILL.items():
+        missing = sorted(_parts(paths, "matches") - _parts(paths, table))
+        if missing:
+            print(f"backfilling {table} for {len(missing)} parts")
+        for stem in missing:
+            ids = pl.read_parquet(paths.table_dir("matches") / f"{stem}.parquet", columns=["match_id"])["match_id"].to_list()
+            df = fn(paths, stem, ids)
+            if df is not None:
+                _write(paths.table_dir(table) / f"{stem}.parquet", [df])
+                done += 1
+    return done
 
 
 def _write(dest: Path, dfs: list[pl.DataFrame]) -> None:

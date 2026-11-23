@@ -83,11 +83,44 @@ factual and short.
 | Objectives | present when your team took a Guardian/Walker/base structure | bounty share and team play |
 | Items | time of first 1.6k / 3.2k / 6.4k item, spend split weapon/vitality/spirit, first defensive item | build pacing and balance |
 | Items | items top players buy more against these enemies | counter-building |
+| Threats | CC on you by type and hero, enemy healing, enemy damage mix, enemy resist items | what to answer |
+| Time use | share of each phase fighting / farming / on objectives / in lane / moving / idle / dead, and grouped | what you were doing, not just where |
 | Fighting | hero damage/min, damage taken/min, accuracy, headshot rate, kill participation | fight quality |
 | Movement | time share in own lane / other lanes / jungle per phase, time in the enemy half | playstyle and map presence |
 
 Benchmarks come from the data: the same hero played by leaderboard players in the same
 patch, and where possible the same playstyle. None of the guides give reliable numeric targets.
+
+## Counter-items (what answers what)
+
+Checked against deadlock.wiki in Nov 2026. Reddit couldn't be read directly. Current names:
+Debuff Remover is now **Dispel Magic**, Curse is **Cursed Relic**, Armor Piercing Rounds is **Armor Piercer**.
+
+- **Stuns, sleeps, silences:**
+  - Debuff Reducer (−25% duration) and Reactive Barrier (a barrier when stunned, slept, silenced or chained).
+  - Unstoppable (5.5 s immunity) has to be used *before* the CC lands.
+  - Dispel Magic can't be cast while stunned or slept and removes no ultimate effects, so it's for
+    lingering debuffs.
+  - Divine Barrier is the only shop item that cleanses an ally's ultimate debuff.
+  - Knockdown's stun itself can't be dispelled.
+- **Healing:**
+  - Healbane 35%, Toxic Bullets 40%, Inhibitor 40%, Crippling Headshot 40%, Decay 55%, Spirit Burn 70%.
+  - Different sources multiply; the same item from two players doesn't stack, except Healbane, partly.
+  - Dispel Magic removes anti-heal from yourself. Siphon Bullets ignores healing modifiers.
+- **Gun carries:** bullet resist (Bullet Resilience, Metal Skin, Return Fire), Disarming Hex.
+- **Spirit burst:** spirit resist (Spirit Shielding, Spirit Resilience, Witchmail), Spellbreaker, Counterspell.
+- **Enemy stacks spirit resist:**
+  - Mystic Vulnerability (into Escalating Exposure), Spirit Shredder, Spirit Snatch, Spirit Rend,
+    Crippling Headshot, or lean on gun.
+  - Resists multiply together, shreds multiply together, then shred is subtracted with no floor.
+- **Enemy stacks bullet resist:** Hollow Point, Weakening or Crippling Headshot, Bullet Resist Shredder, or Armor
+  Piercer (on proc, ignores resist and barriers).
+- **Enemy has Dispel Magic or Unstoppable:** bait the cooldown (45 s / 60 s) before committing your stun.
+  Cursed Relic still strips Metal Skin, Ethereal Shift and Divine Barrier, but not Unstoppable.
+
+What top players actually do (this dataset):
+- They react more to healing (Healbane) and stuns (Debuff Reducer, Spellbreaker) than to resist stacking.
+- Buying lifesteal or Mystic Vulnerability gets answered with Healbane within ~2 minutes much more often.
 
 ### Known conflicts in sources
 
@@ -104,4 +137,9 @@ patch, and where possible the same playstyle. None of the guides give reliable n
 - Metabot: [Common beginner mistakes](https://metabot.gg/en/deadlock/guides/common-deadlock-beginner-mistakes) (updated 2026-10-15),
   [Souls, last-hitting and denying](https://metabot.gg/en/deadlock/guides/deadlock-souls-last-hitting-denying-guide) (updated 2026-10-15)
 - Dignitas: [How to improve your farming](https://dignitas.gg/articles/how-to-improve-your-farming-in-deadlock) (Dec 2024, older patch)
+- Counter-items: [Dispel Magic](https://deadlock.wiki/Dispel_Magic), [Debuff](https://deadlock.wiki/Debuff),
+  [Healing Reduction](https://deadlock.wiki/Healing_Reduction), [Damage Resistance](https://deadlock.wiki/Damage_Resistance),
+  [Unstoppable](https://deadlock.wiki/Unstoppable), [Reactive Barrier](https://deadlock.wiki/Reactive_Barrier),
+  [Cursed Relic](https://deadlock.wiki/Cursed_Relic), [Armor Piercer](https://deadlock.wiki/Armor_Piercer);
+  [TheBackdash counter item guide](https://thebackdash.com/gaming/deadlock-complete-counter-item-guide/) (Apr 2026)
 - Protobuf enums (gold sources, objectives, damage matrix): [SteamDatabase/Protobufs](https://github.com/SteamDatabase/Protobufs)

@@ -10,6 +10,9 @@ Tables (one row per ...):
   zone_minutes  player-minute: seconds spent in each zone / combat type
   objectives    structure (Guardian, Walker, Base Guardian, Shrine, Patron): owner, lane, destroyed time
   damage        dealer -> target totals by stat (damage/lethal/healing/crowd control) and source kind
+  sources       dealer -> target totals by stat and named source: CC type (ms), resist/barrier mitigation, healing
+  activity_minutes  player-minute: seconds per activity (fighting, farming, objectives, moving, idle...) (activity.py)
+  player_extra  player in a match: death cost, fight conversion, fights missed while farming, game counters (impact.py)
   fights        fight (skirmish or team fight): time, place, heroes per side, deaths, winner (fights.py)
   player_features  player in a match: ~70 metrics for benchmarking and playstyles (features.py)
 """
@@ -23,7 +26,9 @@ import numpy as np
 import polars as pl
 
 from .assets import Assets
-from .features import damage_table, objectives_table, player_features
+from .activity import activity_minutes
+from .impact import player_extra
+from .features import damage_table, objectives_table, player_features, sources_table
 from .geometry import (
     COMBAT_NEUTRAL,
     COMBAT_NPC,
@@ -38,7 +43,7 @@ from .geometry import (
 
 TABLES = (
     "matches", "players", "items", "stats", "deaths", "positions", "zone_minutes",
-    "objectives", "damage", "fights", "player_features",
+    "objectives", "damage", "fights", "player_features", "sources", "activity_minutes", "player_extra",
 )
 
 # Stat-snapshot fields kept as columns (all scalar numeric fields of `stats` entries).
@@ -277,11 +282,15 @@ def extract_match(
         "zone_minutes": pl.concat(zm_frames) if zm_frames else pl.DataFrame(schema=ZONE_MINUTE_SCHEMA),
         "objectives": objectives_table(match_id, info),
         "damage": damage_table(match_id, info),
+        "sources": sources_table(match_id, info),
     }
     item_costs = {i: (m.cost, m.slot) for i, m in assets.items.items()} if assets else {}
     tables["player_features"] = player_features(  # also adds tables["fights"]
         match_id, info, tables, decoded, item_costs, assets.abilities if assets else {}, geom.objective_positions
     )
+    tables["activity_minutes"] = activity_minutes(tables["positions"], tables["players"], tables["fights"],
+                                                  tables["objectives"], geom.objective_positions)
+    tables["player_extra"] = player_extra(match_id, info, tables)
     return tables
 
 

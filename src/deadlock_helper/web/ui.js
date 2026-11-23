@@ -54,6 +54,12 @@ export const ZONE_VARS = {
   "other lane": "--z-other",
   jungle: "--z-jungle",
 };
+export const ACTIVITY_ORDER = ["teamfight", "skirmish", "objective", "lane_farm", "jungle", "holding_lane", "moving", "base", "idle", "dead"];
+export const ACTIVITY_LABEL = {
+  teamfight: "team fight", skirmish: "trading / skirmish", objective: "objectives", lane_farm: "lane farm", jungle: "jungle farm",
+  holding_lane: "in lane, no fight", moving: "moving", base: "base", idle: "idle", dead: "dead",
+};
+export const activityColor = (a) => cssVar(a === "dead" ? "--z-dead" : `--act-${a}`);
 export const SLOT_VARS = { weapon: "--slot-weapon", vitality: "--slot-vitality", spirit: "--slot-spirit" };
 
 export function heroName(meta, id) {
@@ -154,11 +160,21 @@ function itemTip(id, extra) {
   return node;
 }
 
+// What the tooltip currently shows. Pointer moves within the same element (or onto another with the
+// same content) only reposition it; rebuilding on every move made its item image flicker.
+let tipKey = null;
+
 function showTip(target, x, y) {
   const tip = tooltip();
-  const rich = target.hasAttribute("data-item") ? itemTip(target.getAttribute("data-item"), target.getAttribute("data-tip-extra")) : null;
-  if (rich) { tip.classList.add("rich"); tip.replaceChildren(rich); }
-  else { tip.classList.remove("rich"); tip.textContent = target.getAttribute("data-tip"); }
+  const item = target.getAttribute("data-item");
+  const key = item ? `i:${item}|${target.getAttribute("data-tip-extra") ?? ""}` : `t:${target.getAttribute("data-tip")}`;
+  if (key !== tipKey) {
+    const rich = item ? itemTip(item, target.getAttribute("data-tip-extra")) : null;
+    if (rich) { tip.classList.add("rich"); tip.replaceChildren(rich); }
+    else { tip.classList.remove("rich"); tip.textContent = target.getAttribute("data-tip"); }
+    // item art loads async on first view: keep the key unset until it can be built
+    tipKey = item && !rich ? null : key;
+  }
   tip.hidden = false;
   const pad = 12;
   const { width, height } = tip.getBoundingClientRect();
@@ -328,7 +344,7 @@ export function heroBanner(meta, heroId, { back = null, title = null, after = []
 }
 
 // ------------------------------------------------------------------ shop cards
-const backer = (slot, tier) => `/assets/ui/shop__catalog__cards__card_backer_${slot ?? "weapon"}_t${tier}.png`;
+export const backer = (slot, tier) => `/assets/ui/shop__catalog__cards__card_backer_${slot ?? "weapon"}_t${tier}.png`;
 
 // An item as an in-game shop card: category/tier card backer, cost, name, optional usage bar
 // (`bought`, a 0-1 share) and a caption line under it.
@@ -363,4 +379,67 @@ export function rateRange(ci, games = null) {
   if (!ci) return null;
   const [lo, hi] = ci.map((v) => Math.round(v * 100));
   return h("span", { class: "range", "data-tip": `With ${games != null ? `${games} games` : "this many games"}, the real rate is likely between ${lo}% and ${hi}% (95% range).` }, `${lo}–${hi}%`);
+}
+
+// ------------------------------------------------------------------ item purchase timelines
+// rows: {item_id, rate (0-1), median_min, q1_min, q3_min, win_rate?, win_rate_without?}. Dot = median
+// purchase time sized by how many buy it, line = middle half of purchase times, colour = shop category.
+export function itemTimeline(Plot, rows, meta, { width = 900 } = {}) {
+  const slotColors = Object.fromEntries(Object.entries(SLOT_VARS).map(([k, v]) => [k, cssVar(v)]));
+  const label = (r) => meta.items[r.item_id]?.name ?? `Item ${r.item_id}`;
+  const color = (r) => slotColors[meta.items[r.item_id]?.slot] ?? cssVar("--bone-3");
+  return Plot.plot({
+    width, height: rows.length * 24 + 50, marginLeft: 180, marginBottom: 36,
+    style: plotStyle(),
+    x: { label: "Game minute", labelAnchor: "center", labelArrow: "none", grid: true, nice: true },
+    y: { domain: rows.map(label), label: null },
+    r: { range: [3, 9], domain: [0, 1] },
+    marks: [
+      Plot.ruleY(rows, { y: label, x1: "q1_min", x2: "q3_min", stroke: color, strokeWidth: 2, strokeOpacity: 0.55 }),
+      Plot.dot(rows, { y: label, x: "median_min", r: "rate", fill: color, stroke: cssVar("--soot"), strokeWidth: 2 }),
+      Plot.tip(rows, Plot.pointer({
+        y: label, x: "median_min",
+        title: (r) => [
+          label(r),
+          `Bought by ${pct(r.rate)} of players`,
+          `Median time ${clock(r.median_min * 60)}, middle half ${clock(r.q1_min * 60)} to ${clock(r.q3_min * 60)}`,
+          r.win_rate != null ? `Win rate when bought ${pct(r.win_rate)}, otherwise ${pct(r.win_rate_without)}` : null,
+        ].filter(Boolean).join("\n"),
+      })),
+    ],
+  });
+}
+
+export function slotLegend() {
+  return h("div", { class: "legend", style: { marginBottom: "0.4rem" } },
+    Object.entries(SLOT_VARS).map(([slot, v]) => h("span", {}, swatch(cssVar(v)), slot)));
+}
+
+// ------------------------------------------------------------------ published build id
+// In-game builds can be found by id in the build browser; clicking copies it.
+export function buildIdChip(id) {
+  const label = `Build ID ${id}`;
+  const chip = h("button", { type: "button", class: "chip build-id", "data-tip": "Copy, then search it in the in-game build browser",
+    onclick: async (e) => {
+      e.preventDefault(); e.stopPropagation();
+      try { await navigator.clipboard.writeText(String(id)); chip.textContent = "Copied"; }
+      catch { chip.textContent = String(id); }
+      setTimeout(() => { chip.textContent = label; }, 1400);
+    } }, label);
+  return chip;
+}
+
+// ------------------------------------------------------------------ shop investment
+// Souls owned per category give a bonus that jumps at 4,800 (investment.py).
+export const INVEST_BONUS = { weapon: "+46% weapon damage", vitality: "+38% health", spirit: "+38 spirit power" };
+export function investCards(inv, { you = null } = {}) {
+  if (!inv) return null;
+  return h("div", { class: "invest-cards" }, ["weapon", "vitality", "spirit"].map((c) => {
+    const x = inv[c];
+    return h("div", { class: `invest-card cat-${c}` },
+      h("h4", {}, c),
+      h("p", { class: "invest-big" }, x.median_s != null ? clock(x.median_s) : "–"),
+      h("p", { class: "small muted" }, `median time to 4,800 (${INVEST_BONUS[c]}); ${pct(x.reach)} of games get there`),
+      you?.[c] !== undefined ? h("p", { class: "small" }, "You: ", h("b", {}, you[c] != null ? clock(you[c]) : "never")) : null);
+  }));
 }

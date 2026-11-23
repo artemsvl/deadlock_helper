@@ -96,6 +96,32 @@ def cmd_refresh(args: argparse.Namespace, paths: Paths) -> None:
     asyncio.run(refresh(paths, max_days=args.max_days, limit=args.limit, min_seed_players=args.min_seed_players))
 
 
+def cmd_validate(args: argparse.Namespace, paths: Paths) -> None:
+    from .validate import run_checks
+
+    r = run_checks(paths, args.matches)
+    pt, z, f = r["path_timing"], r["zones"], r["fights"]
+    print(f"Checked {r['matches']} recent matches against their death feed, soul income and structure kills.\n")
+    if pt.get("deaths"):
+        print("Path timing")
+        print(f"  our position at death vs. the death feed: median {pt['median_distance']:.0f} units, "
+              f"{pt['within_1000']:.0%} within 1,000 (if our clock were 10 s off: median {pt['median_distance_if_10s_off']:.0f})")
+    if z.get("players"):
+        print("Zones, first 10 minutes")
+        print(f"  jungle time vs. neutral souls: rank correlation {z['jungle_time_vs_neutral_souls']:.2f}")
+        for b in z["neutral_souls_by_jungle_time"]:
+            print(f"    {b['jungle_s']:>8} s in jungle: median {b['median_neutral_souls']:.0f} neutral souls ({b['players']} players)")
+        print(f"  players with 800+ neutral souls that we saw in the jungle: {z['jungle_farmers_seen_in_jungle']:.1%} of {z['jungle_farmers']}")
+        print(f"  lane time vs. trooper souls: rank correlation {z['lane_time_vs_trooper_souls']:.2f}")
+    if f.get("fights"):
+        print("Fights")
+        print(f"  deaths inside a detected fight: {f['deaths_in_fights']:.0%} (the rest are pickoffs)")
+        print(f"  killer was one of the fight's heroes: {f['killer_among_participants']:.1%}")
+        print(f"  team-fight winner takes the next structure (within 90 s): {f['winner_takes_next_structure']:.0%} "
+              f"of {f['team_fights_followed_by_structure']} cases")
+    print(f"\nSaved to {paths.root / 'validation.json'}")
+
+
 def cmd_serve(args: argparse.Namespace, paths: Paths) -> None:
     from .server import serve
 
@@ -177,6 +203,10 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--no-browser", action="store_true", help="don't open a browser tab")
     p.set_defaults(func=cmd_serve)
+
+    p = sub.add_parser("validate", help="check zones, fights and path timing against each match's own ground truth")
+    p.add_argument("--matches", type=int, default=300, help="most recent N built matches to check")
+    p.set_defaults(func=cmd_validate)
 
     p = sub.add_parser("status", help="show what has been collected")
     p.set_defaults(func=cmd_status)

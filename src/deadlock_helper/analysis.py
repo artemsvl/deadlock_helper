@@ -14,6 +14,7 @@ import numpy as np
 import polars as pl
 
 from .build import scan
+from .stats import wilson
 from .config import Paths
 
 # Display zones, in stacking order (bottom to top).
@@ -421,7 +422,8 @@ class Dataset:
             styles = g["style"].drop_nulls().value_counts(sort=True)
             out.append({
                 "build_id": int(build_id), "name": b.name or "Untitled build", "favorites": b.favorites, "updated": b.updated,
-                "games": g.height, "win_rate": float(g["won"].mean()), "top_share": float(g["top"].mean()),
+                "games": g.height, "win_rate": float(g["won"].mean()), "win_rate_ci": wilson(float(g["won"].sum()), g.height),
+                "top_share": float(g["top"].mean()),
                 "nw_10": float(g["nw_10"].median()) if g["nw_10"].drop_nulls().len() else None,
                 "style": styles.row(0)[0] if styles.height else None,
                 "style_share": styles.row(0)[1] / g.height if styles.height else None,
@@ -468,6 +470,7 @@ class Dataset:
             "categories": categories, "extras": extras,
             "games": users.height,
             "win_rate": float(users["won"].mean()) if users.height else None,
+            "win_rate_ci": wilson(float(users["won"].sum()), users.height),
             "top_share": float(users["top"].mean()) if users.height else None,
             "nw_10": float(users["nw_10"].median()) if users.height and users["nw_10"].drop_nulls().len() else None,
             "first_3200_s": float(users["first_3200_s"].median()) if users.height and users["first_3200_s"].drop_nulls().len() else None,
@@ -537,7 +540,7 @@ class Dataset:
                     base_wr = base.get(e, (hero_wr, 0))[0]
                     est = shrunk(float(g["won"].sum()), g.height, base_wr + group_edge, prior_games)
                     per_enemy.append({"enemy": e, "games": g.height, "win_rate": est, "edge": est - base_wr})
-                rows.append({group_col: key, "games": r["games"], "win_rate": r["wins"] / r["games"],
+                rows.append({group_col: key, "games": r["games"], "win_rate": r["wins"] / r["games"], "win_rate_ci": wilson(r["wins"], r["games"]),
                              "edge": float(np.mean([p["edge"] for p in per_enemy])) if per_enemy else group_edge,
                              "vs": per_enemy})
             # rank by edge; within 2 points of each other, the more-played group first
@@ -629,7 +632,11 @@ class Dataset:
             )
             .sort("lane_won_adj")
         )
-        return {"hero_id": hero_id, "games": overall["games"], "overall": overall, "matchups": per.to_dicts()}
+        matchups = per.to_dicts()
+        for m in matchups:
+            m["lane_won_ci"] = wilson(m["lane_won"] * m["games"], m["games"])
+            m["win_rate_ci"] = wilson(m["win_rate"] * m["games"], m["games"])
+        return {"hero_id": hero_id, "games": overall["games"], "overall": overall, "matchups": matchups}
 
     def lane_matchup_detail(self, hero_id: int, enemy: int, top_only: bool = False, before_s: int = 600) -> dict[str, Any]:
         """Items bought before `before_s` against this lane opponent vs. in other lanes, and how

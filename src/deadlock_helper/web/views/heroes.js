@@ -1,5 +1,5 @@
 // Hero grid and hero detail: movement by minute, item timings, buys against an enemy.
-import { api, clock, cssVar, getMeta, h, heroBanner, heroIcon, heroName, heroVars, itemIcon, loadPlot, nameArt, pct, plotStyle, shopCard, SLOT_VARS, souls, sortableTable, swatch, tabs, tilt, ZONE_VARS } from "../ui.js";
+import { api, clock, cssVar, getMeta, h, heroBanner, heroIcon, heroName, heroVars, itemIcon, loadPlot, nameArt, pct, plotStyle, rateRange, shopCard, SLOT_VARS, souls, sortableTable, swatch, tabs, tilt, ZONE_VARS } from "../ui.js";
 
 
 const SORTS = [
@@ -277,7 +277,7 @@ function playstylesSection(data, meta, heroNameText) {
       s.variant && s.variant !== "main" ? h("h3", {}, s.variant[0].toUpperCase() + s.variant.slice(1)) : null,
       h("div", { class: "meta" },
         h("span", {}, `${pct(s.share)} of games (${s.games})`),
-        h("span", {}, `${pct(s.win_rate)} won`),
+        h("span", {}, `${pct(s.win_rate)} won `, rateRange(s.win_rate_ci, s.games)),
         h("span", { "data-tip": "Share of spending by 20:00" },
           `${pct(s.spend.weapon)} weapon, ${pct(s.spend.vitality)} vitality, ${pct(s.spend.spirit)} spirit`)),
       s.signature.length ? h("div", { class: "row" }, h("span", {}, "Stands out"), icons(s.signature)) : null,
@@ -304,7 +304,7 @@ function playstylesSection(data, meta, heroNameText) {
     section.append(h("div", { class: "family" },
       h("div", { class: "family-head" },
         h("h2", {}, fam.name),
-        h("div", { class: "meta" }, h("span", {}, `${pct(fam.share)} of games`), fam.win_rate != null ? h("span", {}, `${pct(fam.win_rate)} won`) : null,
+        h("div", { class: "meta" }, h("span", {}, `${pct(fam.share)} of games`), fam.win_rate != null ? h("span", {}, `${pct(fam.win_rate)} won `, rateRange(fam.win_rate_ci, fam.games)) : null,
           h("span", {}, fam.styles.length > 1 ? `${fam.styles.length} variants` : "one main variant"))),
       h("div", { class: "style-grid" }, fam.styles.map((i) => byIndex[i]).filter(Boolean).map(card))));
   }
@@ -329,7 +329,7 @@ function buildsSection(heroId, meta, heroNameText) {
         h("span", { class: "bname" }, b.name),
         h("span", { class: "icons hide-sm" }, b.items.slice(0, 8).map((i) => itemIcon(meta, i))),
         h("span", {}, h("div", { class: "big" }, b.games), h("div", { class: "small muted" }, "games")),
-        h("span", {}, h("div", { class: "big" }, pct(b.win_rate)), h("div", { class: "small muted" }, "won")),
+        h("span", {}, h("div", { class: "big" }, pct(b.win_rate)), h("div", { class: "small muted" }, "won ", rateRange(b.win_rate_ci, b.games))),
         h("span", { class: "small muted hide-sm" }, b.style ? `Mostly ${b.style}` : "")))));
   }).catch((err) => body.replaceChildren(h("p", { class: "error" }, `Couldn't load builds: ${err.message}`)));
   return section;
@@ -360,7 +360,7 @@ function lanesSection(heroId, meta, name, top) {
             { key: "games", label: "Games", num: true },
             { key: "lane_won_adj", label: "Lanes won", num: true,
               render: (r) => h("span", { class: `lane-won ${r.lane_won_adj < o.lane_won - 0.05 ? "down" : r.lane_won_adj > o.lane_won + 0.05 ? "up" : ""}`,
-                "data-tip": `${pct(r.lane_won)} in ${r.games} games; pulled toward ${pct(o.lane_won)} (all lanes) because samples are small` }, pct(r.lane_won_adj)) },
+                "data-tip": `${pct(r.lane_won)} in ${r.games} games (95% range ${pct(r.lane_won_ci?.[0])}–${pct(r.lane_won_ci?.[1])}); shown pulled toward ${pct(o.lane_won)} (all lanes) because samples are small` }, pct(r.lane_won_adj)) },
             { key: "lane_diff", label: "Souls at 10:00", num: true, render: (r) => h("span", { "data-tip": "Median souls ahead of (or behind) the lane opponents at 10:00" }, signed(r.lane_diff)) },
             { key: "deaths_0_10", label: "Deaths by 10:00", num: true, render: (r) => r.deaths_0_10.toFixed(1) },
             { key: "win_rate", label: "Game won", num: true, render: (r) => pct(r.win_rate) },

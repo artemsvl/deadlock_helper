@@ -22,6 +22,8 @@ from sklearn.decomposition import PCA
 from sklearn.metrics import silhouette_score
 from sklearn.preprocessing import StandardScaler
 
+from .stats import wilson
+
 STYLE_NUMERIC = [
     "spend_weapon_20", "spend_vitality_20", "spend_spirit_20", "bullet_share_dealt",
     "ability1_points_15", "ability2_points_15", "ability3_points_15", "ability4_points_15",
@@ -196,7 +198,7 @@ def fit_hero_styles(
             v["family"] = fam["name"]
             v["name"] = fam["name"] if len(fam["variants"]) == 1 else f"{fam['name']}: {v['variant']}"
     families.sort(key=lambda f: -f["share"])
-    hs.families = [{k: f[k] for k in ("index", "name", "games", "share", "win_rate", "lean", "spend")} | {
+    hs.families = [{k: f.get(k) for k in ("index", "name", "games", "share", "win_rate", "win_rate_ci", "lean", "spend")} | {
         "styles": [v["index"] for v in f["variants"]]} for f in families]
     hs.styles = [v for f in families for v in sorted(f["variants"], key=lambda v: -v["share"])]
     return hs
@@ -298,6 +300,7 @@ def _describe(members, bought_df, hero_rates, hero_n, item_meta, ability_names, 
         "games": m,
         "share": m / hero_n,
         "win_rate": float(members["won"].mean()),
+        "win_rate_ci": wilson(float(members["won"].sum()), m),
         "top_share": float(members["top"].mean()),
         "spend": spend,
         "lean": lean if deltas[lean] >= 0.04 else "balanced",

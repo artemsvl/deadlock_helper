@@ -320,3 +320,11 @@ export const loadPlot = async () => (plotModule ??= await import(PLOT_URL));
 export function plotStyle() {
   return { background: "transparent", color: cssVar("--bone-2"), fontFamily: cssVar("--font-ui") || "system-ui, sans-serif", fontSize: "12px" };
 }
+
+// A win rate with its 95% range, e.g. "56% won" + "52–60%". The range says how far the true
+// rate could plausibly be from what this many games show.
+export function rateRange(ci, games = null) {
+  if (!ci) return null;
+  const [lo, hi] = ci.map((v) => Math.round(v * 100));
+  return h("span", { class: "range", "data-tip": `With ${games != null ? `${games} games` : "this many games"}, the real rate is likely between ${lo}% and ${hi}% (95% range).` }, `${lo}–${hi}%`);
+}

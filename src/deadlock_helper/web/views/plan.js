@@ -1,7 +1,7 @@
 // Pre-game plan: pick your hero and the enemy team (during hero select or the loading screen)
 // and get the playstyle, builds, counter-items and numbers that worked against that lineup,
 // plus reminders from your own games.
-import { api, clock, fmtValue, getMeta, h, heroBanner, heroName, itemIcon, pct, shopCard } from "../ui.js";
+import { api, clock, fmtValue, getMeta, h, heroBanner, heroName, itemIcon, pct, rateRange, shopCard } from "../ui.js";
 
 const MAX_ENEMIES = 6;
 
@@ -145,7 +145,7 @@ function planView(meta, plan, patterns, enemies) {
           h("div", {},
             h("h3", { class: "style-name" }, h("a", { href: `#/heroes/${plan.hero_id}?tab=styles` }, best.style)),
             h("p", { class: "small", style: { color: "var(--bone-2)", margin: "0.3rem 0 0.8rem" } },
-              `${pct(best.games / plan.games)} of games, ${pct(best.win_rate)} won overall`,
+              `${pct(best.games / plan.games)} of games, ${pct(best.win_rate)} won overall `, rateRange(best.win_rate_ci, best.games),
               enemies.length ? `, ${edgeText(best.edge)} against this team` : "",
               best.ability_focus?.name ? `. Most ability points into ${best.ability_focus.name}.` : ".")),
           plan.styles.length > 1 ? h("ul", { class: "alt-styles" }, plan.styles.slice(1).map((s) =>
@@ -159,7 +159,7 @@ function planView(meta, plan, patterns, enemies) {
       h("header", { class: "window-title" }, h("h2", {}, "In-game builds"), h("small", {}, "Published builds players of this hero picked")),
       h("ul", { class: "window-body build-list" }, plan.builds.map((b) =>
         h("li", {}, h("a", { href: `#/builds/${b.hero_build_id}` }, b.name),
-          h("span", { class: "muted small" }, `${b.games} games, ${pct(b.win_rate)} won`),
+          h("span", { class: "muted small" }, `${b.games} games, ${pct(b.win_rate)} won `, rateRange(b.win_rate_ci, b.games)),
           enemies.length ? h("span", { class: `edge ${edgeClass(b.edge)}` }, edgeText(b.edge)) : null)))));
   }
 

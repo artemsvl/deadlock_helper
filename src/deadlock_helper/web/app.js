@@ -3,7 +3,7 @@
 //   #/review/<match>/<acc> match review (?tab=)   #/match/<id>         replay (?t=, ?slot=)
 //   #/heroes               hero grid              #/heroes/<id>        hero (?tab=, ?top=1)
 //   #/builds/<id>          a published build      #/pro                high-level matches
-//   #/plan?hero=&vs=       pre-game plan
+//   #/plan?hero=&vs=       pre-game plan          #/about              data sources and accuracy checks
 import { h, hideTip } from "./ui.js";
 import { renderMatches } from "./views/matches.js";
 import { renderReplay } from "./views/replay.js";
@@ -12,6 +12,7 @@ import { renderMe } from "./views/me.js";
 import { renderReview } from "./views/review.js";
 import { renderBuild } from "./views/builds.js";
 import { renderPlan } from "./views/plan.js";
+import { renderAbout } from "./views/about.js";
 
 let cleanup = null;
 
@@ -45,6 +46,7 @@ async function route() {
     else if (section === "heroes") cleanup = await renderHeroes(view, params);
     else if (section === "pro") cleanup = await renderMatches(view, params);
     else if (section === "plan") cleanup = await renderPlan(view, params);
+    else if (section === "about") cleanup = await renderAbout(view);
     else cleanup = await renderMe(view, null, params);
   } catch (err) {
     console.error(err);

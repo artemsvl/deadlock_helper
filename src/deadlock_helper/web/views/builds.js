@@ -1,6 +1,6 @@
 // One published in-game build, laid out like the in-game build editor: item stages as shop
 // cards, the ability order as a stage grid, and what the build's players actually did.
-import { api, clock, getMeta, h, heroBanner, heroName, pct, shopCard, souls } from "../ui.js";
+import { api, clock, getMeta, h, heroBanner, heroName, pct, rateRange, shopCard, souls } from "../ui.js";
 
 const ROMAN = ["", "I", "II", "III", "IV"];
 
@@ -38,7 +38,7 @@ export async function renderBuild(view, buildId) {
       h("header", { class: "window-title" }, h("h3", {}, "In our data")),
       h("div", { class: "window-body" },
         h("dl", { class: "kv" },
-          kv("Games", b.games), kv("Won", pct(b.win_rate)), kv("By leaderboard players", pct(b.top_share)),
+          kv("Games", b.games), kv("Won", [pct(b.win_rate), " ", rateRange(b.win_rate_ci, b.games)]), kv("By leaderboard players", pct(b.top_share)),
           kv("Souls at 10:00", b.nw_10 != null ? souls(b.nw_10) : "–"),
           kv("First 3.2k item", b.first_3200_s != null ? clock(b.first_3200_s) : "–")))),
     h("section", { class: "window" },

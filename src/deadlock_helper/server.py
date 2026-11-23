@@ -219,6 +219,20 @@ def create_app(paths: Paths) -> FastAPI:
                                for a in assets.abilities.get(detail["hero_id"], []) if a]
         return _json(detail)
 
+    @app.get("/api/validation")
+    def get_validation(refresh: bool = False) -> Response:
+        """Accuracy checks (see validate.py); computed on first request, then read from disk."""
+        from .validate import run_checks
+
+        f = paths.root / "validation.json"
+        if refresh or not f.exists() or (paths.tables.exists() and f.stat().st_mtime < max(
+                (p.stat().st_mtime for p in paths.tables.rglob("*.parquet")), default=0)):
+            result = run_checks(paths)
+        else:
+            result = json.loads(f.read_text())
+        dataset.refresh()
+        return _json({**result, "dataset": dataset.summary()})
+
     @app.get("/api/plan")
     def get_plan(hero: int, vs: str = "", account: int | None = None) -> Response:
         """Pre-game plan for `hero` against the enemy heroes in `vs` (comma-separated ids)."""

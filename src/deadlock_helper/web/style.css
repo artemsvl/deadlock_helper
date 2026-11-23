@@ -712,3 +712,9 @@ h4.mini { font-family: var(--font-display); text-transform: uppercase; letter-sp
 .lanes-layout .table th button { white-space: nowrap; }
 .vs-row { grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); }
 .vs-hero .lane { white-space: nowrap; }
+.range { color: var(--bone-3); font-size: 0.85em; font-weight: 400; white-space: nowrap; border-bottom: 1px dotted var(--bone-3); cursor: help; }
+
+/* ------------------------------------------------------------------ about + footer */
+.about-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 520px), 1fr)); gap: 1.2rem; margin-top: 1.6rem; }
+.sitefoot { max-width: 1280px; margin: 0 auto; padding: 1.4rem clamp(1rem, 4vw, 3rem) 2.2rem; display: flex; gap: 1.4rem; flex-wrap: wrap; font-size: var(--fs-xs); color: var(--bone-3); border-top: 1px solid var(--rule); position: relative; z-index: 1; }
+.sitefoot a { color: var(--bone-2); }

@@ -1,8 +1,9 @@
 // About the data: where the numbers come from and how well our estimates match each match's
 // own ground truth (death feed, soul income, structure kills).
 import { api, h, pct } from "../ui.js";
+import { gradeExplainer } from "./grades.js";
 
-export async function renderAbout(view) {
+export async function renderAbout(view, params = null) {
   const v = await api("/api/validation");
   const pt = v.path_timing ?? {}, z = v.zones ?? {}, f = v.fights ?? {};
   const ds = v.dataset ?? {};
@@ -40,6 +41,8 @@ export async function renderAbout(view) {
           h("li", {}, "Ranges like ", h("span", { class: "range" }, "52–60%"), " show how far a rate could be from the truth with that many games (95% range)."),
           h("li", {}, "Matchup and lineup numbers are pulled toward the hero's overall rate, so a handful of games can't produce an extreme result."),
           h("li", {}, "\"Top players\" means games with leaderboard players since the latest patch; \"your level\" means recent games of the players you get matched with."))))),
+    gradeExplainer(),
   );
+  if (params?.get("section") === "grades") requestAnimationFrame(() => document.getElementById("grades")?.scrollIntoView({ block: "start" }));
   return null;
 }

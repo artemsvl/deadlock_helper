@@ -191,6 +191,17 @@ def build_review(
                 tc = compare(feats.get(m.key), tier_ref["m"].get(m.key), m)
                 c.update(tier_median=tc.get("median"), tier_percentile=tc.get("percentile"), tier_verdict=tc.get("verdict"))
             tier_info = {"tier": up, "level": level, "games": tier_ref["n"], "scope": tier_ref["label"]}
+    # game grade (grades.py): every player of the match against the benchmark, then you within this game
+    grade, lobby_grades = None, []
+    gref = dataset.grade_reference() if hasattr(dataset, "grade_reference") else None
+    if gref and "stats" in tables:
+        from . import grades
+
+        all_grades = grades.grade_match(grades.match_rows(tables), gref)
+        grade = all_grades.get(int(slot))
+        lobby_grades = sorted(({"slot": s, "hero_id": g["hero_id"], "team": int(players.filter(pl.col("player_slot") == s)["team"][0]),
+                                "letter": g["letter"], "pct": g["pct"], "place": g["place"], "award": g["award"], "you": s == slot}
+                               for s, g in all_grades.items()), key=lambda x: x["place"])
     improve = sorted((c for c in comparisons if c["verdict"] == "improve"), key=lambda c: -c["severity"])
     strengths = sorted((c for c in comparisons if c["verdict"] == "strength"), key=lambda c: -c["severity"])
 
@@ -203,6 +214,8 @@ def build_review(
         "reference": {"label": ref["label"], "games": ref["n"]},
         "peers": {"label": peer_ref["label"], "games": peer_ref["n"]} if peer_ref else None,
         "next_tier": tier_info,
+        "grade": grade,
+        "lobby_grades": lobby_grades,
         "economy": economy(feats, ref, peer_ref, tier_ref),
         "style": _style_summary(style, hs, assets) if style else None,
         "comparisons": comparisons,

@@ -1,6 +1,7 @@
 // Progress over time: each review measure across your games, oldest to newest, with a 5-game
 // running median and flat benchmarks (top players, your level) for the heroes you played here.
 import { api, fmtValue, h, heroName, loadPlot, plotStyle } from "../ui.js";
+import { CUTOFFS, GRADE_HELP, gradeBadge, letterFor } from "./grades.js";
 
 // Shown first; the rest sit behind "More measures".
 const KEY_MEASURES = ["nw_10", "last_hit_rate_10", "hero_damage_per_min", "objective_presence", "time_dead_share", "teamfight_presence"];
@@ -53,6 +54,7 @@ export async function renderProgress(slot, meta, account, heroFilter) {
       `Your last ${games.length} ${heroFilter ? `${heroName(meta, heroFilter)} ` : ""}games, oldest on the left. `,
       heroFilter ? "Dashed lines are the typical game of top players and of players at your level on this hero, from the current data."
         : "Dashed lines are the typical game of top players and of players at your level on the heroes you played here, weighted by how often you played each."),
+    gradeChart(Plot, meta, games, account, (W || 1100) - 34),
     legend, grid, more,
     data.skipped ? h("p", { class: "small muted" }, `${data.skipped} games couldn't be read and are left out.`) : null].filter(Boolean));
 }
@@ -121,5 +123,57 @@ function chartCard(Plot, meta, games, m, width, bench = {}) {
         before != null ? h("span", {}, `the ${WINDOW} before `, h("b", {}, fmt(before))) : null,
         trend ? h("span", { class: `edge ${trend[0]}` }, trend[1]) : null,
         topNow != null ? h("span", { class: "muted" }, `top players ${fmt(topNow)}`) : null),
+      h("div", { class: "chart" }, chart)));
+}
+
+
+// ------------------------------------------------------------------ grades over time (full width)
+// Bands are the letter ranges (grades.py cut-offs); each game is a dot in its grade's colour, filled when
+// won and hollow when lost; the line is the 5-game running median. Click a dot for the game's review.
+const BAND_COLORS = { S: "#ffed79", A: "#5fe69e", B: "#d6c9b3", C: "#e0612b", D: "#a3302f", F: "#c2552a" };
+const BANDS = [["S", 0.95, 1], ["A", 0.75, 0.95], ["B", 0.32, 0.75], ["C", 0.11, 0.32], ["D", 0.05, 0.11], ["F", 0, 0.05]];
+
+function gradeChart(Plot, meta, games, account, width) {
+  const rows = games.map((g, i) => ({ i: i + 1, ...g })).filter((g) => g.grade?.pct != null);
+  if (rows.length < 3) return null;
+  rows.forEach((d, j) => { d.roll = median(rows.slice(Math.max(0, j - WINDOW + 1), j + 1).map((x) => x.grade.pct)); });
+  const n = games.length;
+  const color = (l) => BAND_COLORS[l.charAt(0)] ?? "#d6c9b3";
+  const avg = rows.reduce((a, d) => a + d.grade.pct, 0) / rows.length;
+  const last5 = median(rows.slice(-WINDOW).map((d) => d.grade.pct)), prev5 = median(rows.slice(-2 * WINDOW, -WINDOW).map((d) => d.grade.pct));
+  const tickEvery = Math.max(1, Math.ceil(n / 8));
+  const chart = Plot.plot({
+    width, height: 300, marginLeft: 34, marginRight: 16, marginTop: 12, marginBottom: 28,
+    style: plotStyle(),
+    x: { domain: [0.5, n + 0.5], label: null, ticks: rows.filter((d) => (d.i - 1) % tickEvery === 0).map((d) => d.i), tickFormat: (i) => (games[i - 1] ? shortDate(games[i - 1].start_time) : "") },
+    y: { domain: [0, 1], label: null, ticks: BANDS.map(([, lo, hi]) => (lo + hi) / 2), tickFormat: (v) => BANDS.find(([, lo, hi]) => Math.abs((lo + hi) / 2 - v) < 1e-6)?.[0] ?? "", tickSize: 0 },
+    marks: [
+      Plot.rectY(BANDS, { x1: 0.5, x2: n + 0.5, y1: (b) => b[1], y2: (b) => b[2], fill: (b) => BAND_COLORS[b[0]], fillOpacity: (b) => (b[0] === "B" ? 0.05 : 0.09) }),
+      Plot.ruleY(CUTOFFS.slice(0, -1).map(([, c]) => c).filter((c) => BANDS.some(([, lo]) => lo === c)), { stroke: "#ffffff", strokeOpacity: 0.08 }),
+      Plot.line(rows, { x: "i", y: "roll", stroke: "#ffefd7", strokeWidth: 2, strokeOpacity: 0.85, curve: "monotone-x" }),
+      Plot.dot(rows, { x: "i", y: (d) => d.grade.pct, r: 5.5, stroke: (d) => color(d.grade.letter), strokeWidth: 2, fill: (d) => (d.won ? color(d.grade.letter) : "#1f1e1c") }),
+      Plot.tip(rows, Plot.pointerX({
+        x: "i", y: (d) => d.grade.pct,
+        title: (d) => [`${shortDate(d.start_time)}, ${heroName(meta, d.hero_id)}, ${d.won ? "won" : "lost"}`,
+          `Grade ${d.grade.letter}: ${d.grade.place} of ${d.grade.of} in the game${d.grade.award ? ` (${d.grade.award === "mvp" ? "best on the winning team" : "best on the losing team"})` : ""}`,
+          `Better than ${Math.round(d.grade.pct * 100)}% of graded games`, "Click for the review"].join("\n"),
+      })),
+    ],
+  });
+  chart.style.cursor = "pointer";
+  chart.addEventListener("click", () => { const d = chart.value; if (d?.match_id) location.hash = `#/review/${d.match_id}/${account}`; });
+  chart.setAttribute("aria-label", `Game grades across your last ${n} games`);
+  const trend = last5 != null && prev5 != null ? (Math.abs(last5 - prev5) < 0.05 ? "about the same as the 5 before" : last5 > prev5 ? "better than the 5 before" : "worse than the 5 before") : null;
+  return h("section", { class: "window progress-card gr-progress" },
+    h("header", { class: "window-title" }, h("h3", {}, "Game grades"), h("a", { class: "gr-help", href: GRADE_HELP, style: { marginTop: 0 } }, "How grades are made")),
+    h("div", { class: "window-body" },
+      h("div", { class: "gr-progress-head" },
+        h("span", { class: "gr-progress-stat" }, gradeBadge(letterFor(avg), { size: "md" }), h("span", {}, h("b", {}, "average"), h("small", {}, `${rows.length} graded games`))),
+        last5 != null ? h("span", { class: "gr-progress-stat" }, gradeBadge(letterFor(last5), { size: "md" }), h("span", {}, h("b", {}, "last 5 games"), h("small", {}, trend ?? ""))) : null,
+        h("span", { class: "legend progress-legend", style: { margin: 0 } },
+          h("span", {}, h("i", { class: "lg-dot won", style: { background: "#d6c9b3", borderColor: "#d6c9b3" } }), "won"),
+          h("span", {}, h("i", { class: "lg-dot", style: { borderColor: "#d6c9b3" } }), "lost"),
+          h("span", {}, h("i", { class: "lg-line", style: { borderTopColor: "#ffefd7" } }), `${WINDOW}-game running median`),
+          h("span", {}, "dot colour = the letter"))),
       h("div", { class: "chart" }, chart)));
 }

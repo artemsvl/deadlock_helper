@@ -6,13 +6,15 @@
 // checks pass, deutan ΔE 10.2) - teal for won, terracotta for lost, grey for "about the same".
 // Numbers and labels stay in text colours; only marks (bars, squares, dots) carry the colour.
 import { TEAM_NAMES, clock, fmtValue, h, heroIcon, heroName, heroVars, pct } from "../ui.js";
+import { GRADE_HELP, gradeBadge, letterFor } from "./grades.js";
 
 export const WINDOWS = ["20", "50", "patch", "all"];
 export const DEFAULT_WINDOW = "20";
 
 const shortDate = (unix) => new Date(unix * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 const longDate = (unix) => new Date(unix * 1000).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
-const ordinalPct = (v) => { const n = Math.round(v * 100); const s = n % 100 >= 11 && n % 100 <= 13 ? "th" : ["th", "st", "nd", "rd"][n % 10] ?? "th"; return `${n}${s}`; };
+// a percentile reads as "better than N% of games", never as a place ("43rd" looks like 43rd of 100 players)
+const pc = (v) => `${Math.round(v * 100)}%`;
 
 export function windowLabel(w, patchSince) {
   if (w === "patch") return patchSince ? `Since the ${new Date(patchSince).toLocaleDateString(undefined, { month: "short", day: "numeric" })} patch` : "Since the patch";
@@ -30,16 +32,31 @@ export function windowBar(current, href, patchSince, count) {
 }
 
 // one game as a mark: a square on one hero, the hero's icon across heroes
-function resultMark(meta, r, account, withHero) {
+function resultMark(meta, r, account, withHero, grade = null) {
+  const g = grade?.letter;
   return h("a", {
-    class: `ov-mark${r.won ? " won" : ""}${withHero ? " hero" : ""}`, href: `#/review/${r.match_id}/${account}`,
-    "aria-label": `${longDate(r.start_time)}, ${heroName(meta, r.hero_id)}, ${r.won ? "won" : "lost"}`,
-    "data-tip": `${longDate(r.start_time)}: ${heroName(meta, r.hero_id)}, ${r.won ? "won" : "lost"}\n${r.kills}/${r.deaths}/${r.assists}, ${Math.round(r.souls_per_min)} souls per minute, ${clock(r.duration_s ?? 0)}`,
-  }, withHero ? h("img", { src: meta.heroes[r.hero_id]?.icon ?? "", alt: "", loading: "lazy" }) : null);
+    class: `ov-mark${r.won ? " won" : ""}${withHero ? " hero" : ""}${g ? " graded" : ""}`, href: `#/review/${r.match_id}/${account}`,
+    "aria-label": `${longDate(r.start_time)}, ${heroName(meta, r.hero_id)}, ${r.won ? "won" : "lost"}${g ? `, grade ${g}` : ""}`,
+    "data-tip": `${longDate(r.start_time)}: ${heroName(meta, r.hero_id)}, ${r.won ? "won" : "lost"}${g ? `, grade ${g}${grade.award ? ` (${grade.award === "mvp" ? "best on the winning team" : "best on the losing team"})` : ""}` : ""}\n${r.kills}/${r.deaths}/${r.assists}, ${Math.round(r.souls_per_min)} souls per minute, ${clock(r.duration_s ?? 0)}`,
+  }, withHero ? h("img", { src: meta.heroes[r.hero_id]?.icon ?? "", alt: "", loading: "lazy" }) : null,
+  g ? h("span", { class: `ov-g b-${g.charAt(0)}` }, g) : null);
 }
 
 // ------------------------------------------------------------------ the record
-export function recordCard(meta, o, { account, heroFilter, title }) {
+// average and most common grade over the window's graded games
+function gradeSummary(rows, grades) {
+  const gs = rows.map((r) => grades?.[String(r.match_id)]).filter((g) => g?.letter);
+  if (!gs.length) return null;
+  const withPct = gs.filter((g) => g.pct != null);
+  const avg = withPct.length ? withPct.reduce((a, g) => a + g.pct, 0) / withPct.length : null;
+  const counts = new Map();
+  for (const g of gs) counts.set(g.letter, (counts.get(g.letter) ?? 0) + 1);
+  const [mode, modeN] = [...counts.entries()].sort((a, b) => b[1] - a[1] || letterRank(a[0]) - letterRank(b[0]))[0];
+  return { avg: avg != null ? letterFor(avg) : null, avgPct: avg, mode, modeN, n: gs.length, awards: gs.filter((g) => g.award).length };
+}
+const letterRank = (l) => ["S", "A+", "A", "A-", "B+", "B", "B-", "C+", "C", "C-", "D", "F"].indexOf(l);
+
+export function recordCard(meta, o, { account, heroFilter, title, grades = null }) {
   const t = o.totals;
   if (!t) return h("p", { class: "empty" }, "No normal-mode games in this window. Pick a longer one above.");
   const rows = [...o.games].reverse();  // oldest to newest
@@ -71,10 +88,17 @@ export function recordCard(meta, o, { account, heroFilter, title }) {
           h("b", {}, pct(t.win_rate)), h("span", {}, " won"),
           t.win_rate_ci ? h("span", { class: "range", "data-tip": `With ${t.games} games, the real rate is likely between ${Math.round(t.win_rate_ci[0] * 100)}% and ${Math.round(t.win_rate_ci[1] * 100)}%.` },
             `likely ${Math.round(t.win_rate_ci[0] * 100)}–${Math.round(t.win_rate_ci[1] * 100)}%`) : null,
-          change("win_rate", 1, (v) => `${Math.round(v * 100)} pts`))),
+          change("win_rate", 1, (v) => `${Math.round(v * 100)} pts`)),
+        (() => {
+          const gsum = gradeSummary(rows, grades);
+          if (!gsum) return null;
+          return h("a", { class: "ov-grade", href: GRADE_HELP, "data-tip": `Over the ${gsum.n} graded games here. Average: the letter for your average score percentile (${Math.round((gsum.avgPct ?? 0) * 100)}th). Most common: the letter you got most often. ${gsum.awards} games earned the best-player mark of their team. Click for how grades are made.` },
+            gsum.avg ? h("span", { class: "ov-gstat" }, gradeBadge(gsum.avg, { size: "lg" }), h("span", {}, h("b", {}, "average grade"), h("small", {}, `${gsum.n} graded games`))) : null,
+            h("span", { class: "ov-gstat" }, gradeBadge(gsum.mode, { size: "md" }), h("span", {}, h("b", {}, "most common"), h("small", {}, `${gsum.modeN} of ${gsum.n} games`))));
+        })()),
       h("div", { class: "ov-results" },
-        h("div", { class: "ov-marks", role: "list", "aria-label": "Each game, oldest first" }, rows.map((r) => resultMark(meta, r, account, !heroFilter))),
-        h("p", {}, "Each game, oldest first. Open one for its review.")),
+        h("div", { class: "ov-marks", role: "list", "aria-label": "Each game, oldest first" }, rows.map((r) => resultMark(meta, r, account, !heroFilter, grades?.[String(r.match_id)]))),
+        h("p", {}, grades && Object.keys(grades).length ? "Each game, oldest first, with its grade where reviewed. Open one for its review." : "Each game, oldest first. Open one for its review.")),
       h("div", { class: "ov-kpis" },
         kpi(Math.round(t.souls_per_min).toLocaleString(), "souls per min", change("souls_per_min", 1, (v) => Math.round(v))),
         kpi(t.deaths.toFixed(1), "deaths per game", change("deaths", -1)),
@@ -180,9 +204,9 @@ const skillClass = (v) => (v < 0.4 ? "low2" : v < 0.47 ? "low" : v <= 0.53 ? "ev
 function profileStrip(prof) {
   if (!prof) return h("span", { class: "muted small", "data-tip": "Needs 3 reviewed games on this hero in the window" }, "–");
   const avg = prof.skills.reduce((a, s) => a + s.score, 0) / prof.skills.length;
-  return h("span", { class: "ov-strip", "data-tip": prof.skills.map((s) => `${s.label}: ${ordinalPct(s.score)}`).join("\n") },
+  return h("span", { class: "ov-strip", "data-tip": prof.skills.map((s) => `${s.label}: better than ${pc(s.score)} of games at your level`).join("\n") },
     h("span", { class: "cells" }, prof.skills.map((s) => h("i", { class: skillClass(s.score) }))),
-    h("b", {}, ordinalPct(avg)));
+    h("b", {}, pc(avg)));
 }
 
 export function heroPool(meta, o, heroHref, profiles = null) {
@@ -196,7 +220,7 @@ export function heroPool(meta, o, heroHref, profiles = null) {
     h("div", { class: "table-scroll ov-panel" },
       h("table", { class: "ov-table" },
         h("thead", {}, h("tr", {}, ["Hero", "Games", "Won", withProf ? "Against your level" : null, "K / D / A", "Souls per min", "Last played"].filter(Boolean)
-          .map((c, i) => h("th", { class: i ? "num" : null, "data-tip": c === "Against your level" ? "The seven skills from above, on this hero; the number is their average percentile" : null }, c)))),
+          .map((c, i) => h("th", { class: i ? "num" : null, "data-tip": c === "Against your level" ? "The seven skills from above, on this hero; the number: on average better than this share of games at your level" : null }, c)))),
         h("tbody", {}, pool.map((p) => h("tr", {},
           h("td", {}, h("a", { class: "ov-hero", href: heroHref(p.hero_id) }, heroIcon(meta, p.hero_id, { small: true }), heroName(meta, p.hero_id))),
           h("td", { class: "num" }, h("span", { class: "ov-games" }, h("i", { style: { width: `${(p.games / max) * 100}%` } }), p.games)),
@@ -222,19 +246,19 @@ export function skillProfile(p) {
       h("summary", {},
         h("span", { class: "name" }, sk.label),
         h("span", { class: "axis", "aria-hidden": "true" }, h("i", { class: "bar", style: { left: `${left}%`, width: `${Math.max(width, 0.6)}%` } }), h("i", { class: "mid" })),
-        h("span", { class: "score" }, h("b", {}, ordinalPct(sk.score)), h("small", {}, "percentile")),
+        h("span", { class: "score", "data-tip": `Your typical game here is better than ${pc(sk.score)} of games by ${vs}` }, h("small", {}, "better than"), h("b", {}, pc(sk.score))),
         h("span", { class: `trend${tr ? (tr.startsWith("better") ? " up" : " down") : ""}` }, tr ? h("i", { "aria-hidden": "true" }) : null, tr ?? "")),
       h("ul", {}, sk.measures.map((m) => h("li", {},
         h("span", {}, m.label),
         h("b", {}, fmtValue(m.you, m.unit)),
         h("span", { class: "muted" }, m.level != null ? `your level ${fmtValue(m.level, m.unit)}` : `top ${fmtValue(m.top, m.unit)}`),
-        h("span", { class: "pct" }, ordinalPct(m.score))))));
+        h("span", { class: "pct" }, `better than ${pc(m.score)}`)))));
   };
   return h("section", { class: "section ov-section" },
     h("h2", {}, `Your game against ${vs}`),
-    h("p", { class: "lede" }, `Where your typical game lands among games of ${vs} on the same heroes; the 50th percentile is exactly like them. `,
-      weak.score < 0.45 ? h("b", {}, `Weakest: ${weak.label.toLowerCase()} (${ordinalPct(weak.score)}).`) : null, " ",
-      strong.score > 0.55 ? `Strongest: ${strong.label.toLowerCase()} (${ordinalPct(strong.score)}).` : ""),
+    h("p", { class: "lede" }, `How your typical game compares with games of ${vs} on the same heroes: 50% means exactly like them, higher is better. `,
+      weak.score < 0.45 ? h("b", {}, `Weakest: ${weak.label.toLowerCase()} (better than ${pc(weak.score)} of their games).`) : null, " ",
+      strong.score > 0.55 ? `Strongest: ${strong.label.toLowerCase()} (better than ${pc(strong.score)}).` : ""),
     h("div", { class: "ov-skills ov-panel" },
       h("div", { class: "ov-skill-head", "aria-hidden": "true" }, h("span", {}), h("span", { class: "axis-labels" }, h("span", {}, "worse"), h("span", {}, vs), h("span", {}, "better")), h("span", {}), h("span", {})),
       pr.skills.map(row),

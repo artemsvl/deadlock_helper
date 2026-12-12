@@ -155,3 +155,27 @@ What top players actually do (this dataset):
   [Cursed Relic](https://deadlock.wiki/Cursed_Relic), [Armor Piercer](https://deadlock.wiki/Armor_Piercer);
   [TheBackdash counter item guide](https://thebackdash.com/gaming/deadlock-complete-counter-item-guide/) (Apr 2026)
 - Protobuf enums (gold sources, objectives, damage matrix): [SteamDatabase/Protobufs](https://github.com/SteamDatabase/Protobufs)
+
+## Game grades
+
+Per-game letter grades (S, A+ … C-, D, F; `grades.py`; explained to players on the About page).
+
+- **Method.** Every measure becomes a percentile among benchmark games on the same hero (oriented so higher
+  is better), measures are averaged into five equally weighted categories (laning, farming, fighting,
+  staying alive, objectives), and the result is compared with the other players of the same game: 60%
+  against the lobby average, 40% against the own team's average. The score's percentile among all
+  benchmark games gives the letter by fixed cut-offs: S the top 5%, A+ 90–95th percentile, A 83–90, A- 75–83,
+  B+ 63–75, B 42–63 (the median game), B- 32–42, C+ 24–32, C 17–24, C- 11–17, D 5–11, F the bottom 5%. S and
+  F carry no plus or minus: they are the rare ends of the scale. Winning is not an input; the best player of
+  each team is marked (MVP on the winners, ACE on the losers) as an award outside the grade.
+- **Validation** (held-out games, 2026-12): a formula fitted to winning reached AUC 0.91 for the result
+  but only 0.2 consistency between halves of the same player's games (KDA: 0.89 / 0.34); comparing only
+  within the team gave AUC 0.51 and half the top grades to losses. Win rate in other games could not be
+  used as a skill target: matchmaking keeps it near 50% within a rank. The chosen 60/40 mix: AUC 0.75,
+  consistency 0.67, 15% of the top-10% grades in losses, hero medians between the 48.5th and 52.5th
+  percentile. It agrees with the game's own MVP pick (Spearman 0.44 on the top 3).
+- **Sources for the design.** Deadlock's MVP score as reverse-engineered by the community (z-scores per
+  hero, no win term; https://github.com/Maxalon/DeadlockAnalytics), Riot's champion-and-role percentile
+  grades, HLTV's equal-weight components; the common complaints (supports undervalued, unexplained
+  grades, grades that follow the result) led to ally healing and objective damage in the measures, a
+  per-category breakdown on every grade and the team component.

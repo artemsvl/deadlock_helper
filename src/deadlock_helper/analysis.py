@@ -110,6 +110,7 @@ class Dataset:
             return
         self._version = version
         self._styles = {}
+        self._style_keys: dict[tuple, pl.DataFrame] = {}
         self._summaries: dict[tuple, Any] = {}
         self._counterplay = None
         self._invest = None
@@ -552,7 +553,10 @@ class Dataset:
             abilities = assets.abilities.get(hero_id, []) if assets else []
             ability_names = [assets.items[a].name if assets and a in assets.items else None for a in abilities]
             build_names = {b: {"name": v.name, "favorites": v.favorites} for b, v in self.builds().items()}
-            self._styles[key] = fit_hero_styles(hero_id, feats, self.purchases, item_meta, ability_names, build_names)
+            hs = fit_hero_styles(hero_id, feats, self.purchases, item_meta, ability_names, build_names)
+            # the rows the labels belong to: a refresh can rebuild the frame between this call and a later one
+            self._style_keys[key] = feats.select("match_id", "player_slot")
+            self._styles[key] = hs
         return self._styles[key]
 
     def reference(self, hero_id: int, style_index: int | None = None) -> tuple[pl.DataFrame, str]:
@@ -564,8 +568,10 @@ class Dataset:
         if style_index is not None:
             hs = self.styles(hero_id)
             if hs is not None and hs.labels is not None and len(hs.styles) > 1:
-                feats = self.hero_features(hero_id)
-                labels = feats.select("match_id", "player_slot").with_columns(style=pl.Series(hs.labels))
+                keys = self._style_keys.get((hero_id, False))
+                if keys is None or keys.height != len(hs.labels):
+                    return ref, label
+                labels = keys.with_columns(style=pl.Series(hs.labels))
                 narrowed = ref.join(labels, on=["match_id", "player_slot"]).filter(pl.col("style") == style_index)
                 if narrowed.height >= MIN_REFERENCE_GAMES:
                     return narrowed.drop("style"), f"{label} playing this style"
@@ -836,6 +842,28 @@ class Dataset:
             .collect()
         )
         return self._with_stacks(scan(self.paths, "player_features").filter(pl.col("match_id").is_in(ids)).collect().join(players, on=["match_id", "player_slot"]))
+
+    def grade_rows(self) -> pl.DataFrame:
+        """Benchmark rows for game grades: every player of the reference matches, with player_extra and
+        the last stat snapshot (objective damage, healing on allies)."""
+        from .grades import final_stats
+
+        if self.features.is_empty():
+            return self.features
+        ids = self.features["match_id"].unique()
+        st = final_stats(scan(self.paths, "stats").filter(pl.col("match_id").is_in(ids.implode())))
+        return self.features.join(st, on=["match_id", "player_slot"], how="left")
+
+    def grade_reference(self) -> dict[str, Any] | None:
+        """Per-hero quantiles and the score distribution for game grades (grades.py), cached per data version."""
+        from .grades import cached_reference
+
+        self.refresh()
+        if self.features.is_empty():
+            return None
+        if "grades" not in self._summaries:
+            self._summaries["grades"] = cached_reference(self.paths.root / "cache" / "grades", "|".join(self._version or ()), self.grade_rows)
+        return self._summaries["grades"]
 
     def _with_stacks(self, frame: pl.DataFrame) -> pl.DataFrame:
         """Join the per-player tables built after player_features (player_extra, hero_stacks) onto rows of

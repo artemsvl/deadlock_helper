@@ -42,7 +42,7 @@ from .tooltips import ability_tooltip, item_tooltip
 from .userdata import ensure_built, has_local, save_local, scan_mine
 
 WEB_DIR = Path(__file__).parent / "web"
-REVIEW_FORMAT = 25  # bump when review/playstyle logic changes so cached reviews are rebuilt
+REVIEW_FORMAT = 27  # bump when review/playstyle logic changes so cached reviews are rebuilt
 
 
 def _json(obj: Any) -> Response:
@@ -396,6 +396,25 @@ def create_app(paths: Paths, local_only: bool = False) -> FastAPI:
             "families": hs.families,
         })
 
+    @app.get("/api/heroes/{hero_id}/ranks")
+    def get_hero_ranks(hero_id: int) -> Response:
+        """The hero at every rank tier, from deadlock-api's ranked analytics (heroranks.py)."""
+        from . import heroranks
+
+        view = heroranks.rank_view(paths, hero_id, benchmark_since(paths))
+        acc = my_account_id()
+        view["your_tier"] = dataset.level_tier(acc) if acc is not None else None
+        return _json(view)
+
+    @app.get("/api/heroes/{hero_id}/ranks/{tier}")
+    def get_hero_rank_detail(hero_id: int, tier: int) -> Response:
+        from . import heroranks
+
+        if tier not in heroranks.TIERS:
+            raise HTTPException(400, "tier must be 1 to 11")
+        shop = {i for i, it in assets.items.items() if it.type == "upgrade"}
+        return _json(heroranks.rank_detail(paths, hero_id, tier, benchmark_since(paths), shop))
+
     @app.get("/api/heroes/{hero_id}/lanes")
     def get_lanes(hero_id: int, top: bool = False) -> Response:
         dataset.refresh()
@@ -632,7 +651,27 @@ def create_app(paths: Paths, local_only: bool = False) -> FastAPI:
         out = sorted(rows.values(), key=lambda m: -(m.get("start_time") or 0))
         for m in out:
             m["downloaded"] = paths.raw_file(m["match_id"]).exists()
+            if g := cached_grade(m["match_id"], account_id):
+                m["grade"] = g
         return _json({"matches": out, "note": note})
+
+    def cached_grade(match_id: int, account_id: int) -> dict[str, Any] | None:
+        """The last grade computed for this game, from its cached review of any data version: the daily
+        refresh changes the benchmark (and so the cache key) but barely moves a grade, so a game keeps its
+        letter until it's reviewed again. No downloads."""
+        f = patterns.review_cache_path(paths, match_id, account_id)
+        if not f.exists():
+            return None
+        try:
+            g = json.loads(f.read_text())["review"].get("grade")
+        except (ValueError, KeyError, AttributeError):
+            return None
+        if not g:
+            return None
+        from .grades import letter
+
+        return {"letter": letter(g["pct"]) if g.get("pct") is not None else g["letter"], "award": g["award"],
+                "place": g["place"], "of": g["of"], "pct": g.get("pct")}
 
     def data_version() -> str:
         key = f"review-v{REVIEW_FORMAT}|" + "|".join(dataset._version or ())  # includes peers.json mtime
@@ -760,13 +799,33 @@ def create_app(paths: Paths, local_only: bool = False) -> FastAPI:
             out.append({"x": round(x * f), "y": round(y * f), "t": t, "match_id": m, "won": won, "killer": heroes.get((m, ks))})
         return out
 
+    @app.get("/api/players/{account_id}/grades")
+    def get_grades(account_id: int, limit: int = Query(25, ge=1, le=100), hero_id: int | None = None) -> Response:
+        """Grades of this account's newest normal games (any account: friends and other players too).
+        Games not reviewed yet are downloaded and reviewed now, so this can take a while the first time."""
+        games, _, _ = window_games(account_id, hero_id, "all")
+        out: dict[str, Any] = {}
+        for m in games[:limit]:
+            if g := cached_grade(m["match_id"], account_id):
+                out[str(m["match_id"])] = g
+                continue
+            try:
+                g = review_for(m["match_id"], account_id).get("grade")
+            except (APIError, LookupError, KeyError, ValueError):
+                continue
+            if g:
+                out[str(m["match_id"])] = {"letter": g["letter"], "award": g["award"], "place": g["place"], "of": g["of"], "pct": g.get("pct")}
+        return _json({"grades": out})
+
     @app.get("/api/players/{account_id}/overview")
     def get_overview(account_id: int, hero_id: int | None = None, window: str = "20") -> Response:
         """The record and averages over the window, from the match history alone (no downloads)."""
         games, previous, note = window_games(account_id, hero_id, window)
         since = benchmark_since(paths)
         everything = overview.normal_games(remote_history(account_id)[0])
+        known = {str(m["match_id"]): g for m in games if (g := cached_grade(m["match_id"], account_id))}
         return _json({**overview.history_overview(games, previous, with_pool=hero_id is None, all_games=everything), "window": window,
+                      "grades": known,
                       "patch_since": since.isoformat() if since else None, "note": note})
 
     @app.get("/api/players/{account_id}/patterns")
@@ -801,8 +860,12 @@ def create_app(paths: Paths, local_only: bool = False) -> FastAPI:
             for k, (top, peer) in hero_bench[hero].items():
                 if k in values:
                     values[k].update(hero_top=top, hero_peer=peer)
+            g = r.get("grade")
+            if g:
+                from .grades import letter
             rows.append({"match_id": m["match_id"], "start_time": m.get("start_time"), "hero_id": hero,
-                         "won": r["match"].get("won"), "values": values})
+                         "won": r["match"].get("won"), "values": values,
+                         "grade": {"letter": letter(g["pct"]), "pct": g["pct"], "award": g["award"], "place": g["place"], "of": g["of"]} if g else None})
         # one benchmark per measure for the whole window: each hero's median, weighted by how often
         # you played it here (a review compares against the playstyle that game matched, which jumps)
         bench = {}

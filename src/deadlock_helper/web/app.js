@@ -52,7 +52,7 @@ async function route() {
     else if (section === "heroes") cleanup = await renderHeroes(view, params);
     else if (section === "pro") cleanup = await renderMatches(view, params);
     else if (section === "plan") cleanup = await renderPlan(view, params);
-    else if (section === "about") cleanup = await renderAbout(view);
+    else if (section === "about") cleanup = await renderAbout(view, params);
     else if (section === "counters") cleanup = await renderCounters(view, params);
     else if (section === "settings") cleanup = await renderSettings(view);
     else if (section === "friends") cleanup = await renderFriends(view, id ? Number(id) : null, params);

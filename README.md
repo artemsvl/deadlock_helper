@@ -123,6 +123,12 @@ uv run deadlock-helper serve        # http://127.0.0.1:8765, opens a browser tab
   - Numbers to aim for (souls at 10:00, when to leave lane, item timings), next to your usual ones.
   - Reminders from your own games on that hero.
 - **Review** (open from a game), in tabs:
+  - **Game grade** at the top: S (top 5%), A+ … C-, D, F (bottom 5%) for how you played next to the other
+    eleven players (hero-relative percentiles in five categories, 60% against the lobby and 40% against your
+    team, letters by fixed percentile cut-offs, median game = B), the categories that lifted or held it back, every player's grade,
+    and the best player of each team. The About page explains the formula and how it was chosen
+    (`grades.py`, `docs/game-knowledge.md`). Grades also appear on the Overview's game marks, with your
+    typical grade for the window.
   - **Summary:** written review, biggest gaps vs top players, your rank in that lobby.
   - **Fights:** every team fight, with what you were doing (fought / died first / dead / not there) and the result.
   - **Deaths:** each with replay links.
@@ -151,6 +157,11 @@ uv run deadlock-helper serve        # http://127.0.0.1:8765, opens a browser tab
   clearly off a third), gun/spirit (what players build), Hard CC, Sustain, Frontline, Early jungler.
   Valve's complexity and hero-card tags come from the game data.
 - **Heroes**, in tabs per hero:
+  - **By rank:** the hero at every rank tier (Initiate to Eternus) from deadlock-api.com's analytics over every ranked
+    match since the patch: win rate around 50% with the hero's place among all heroes, pick rate, how souls, damage,
+    objective damage, last hits, deaths, KDA, accuracy and headshots change with rank, and at one tier the items
+    (share of games, win rate against the hero's) and the most common ability orders. Cached for a day
+    (`data/cache/heroranks/`); the first view of a hero makes about 22 API calls.
   - **Abilities:** what each ability does (the game's own text and numbers, upgrade tiers I/II/III) and how
     players level them: unlock orders, upgraded first, maxed first, share of points by 15:00. Hovering any
     ability anywhere shows the same card.

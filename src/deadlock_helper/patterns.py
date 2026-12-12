@@ -146,6 +146,15 @@ def summarize(reviews: list[dict[str, Any]]) -> dict[str, Any]:
             ranks[m["key"]].append(m["rank"])
             labels[m["key"]] = m["label"]
     out["lobby"] = [{"key": k, "label": labels[k], "median_rank": float(np.median(v)), "games": len(v)} for k, v in ranks.items()]
+    graded = [(r["match"]["match_id"], r["grade"]) for r in reviews if r.get("grade")]
+    from .grades import letter  # letters always from the percentile, so older cached grades follow the current scale
+
+    out["grades"] = {str(m): {"letter": letter(g["pct"]), "pct": g["pct"], "award": g["award"]} for m, g in graded}
+    if graded:
+        med = float(np.median([g["pct"] for _, g in graded]))
+        out["grade_typical"] = {"letter": letter(med), "pct": med, "games": len(graded),
+                                "awards": sum(1 for _, g in graded if g["award"]),
+                                "letters": Counter(letter(g["pct"]) for _, g in graded).most_common()}
     out["recent"] = [
         {"match_id": r["match"]["match_id"], "hero_id": r["player"]["hero_id"], "hero": r["player"]["hero"],
          "won": r["match"]["won"], "start_time": r["match"]["start_time"],

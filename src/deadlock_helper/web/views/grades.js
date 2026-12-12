@@ -1,0 +1,104 @@
+// Game grades (S, A+ … C-, D, F; grades.py): the letter emblem, the grade card on a review, and the explanation
+// on the About page.
+import { fmtValue, h, heroIcon, heroName, ordinal, pct } from "../ui.js";
+
+const band = (letter) => (letter ?? "").charAt(0);
+// a percentile reads as "better than N% of games", never as a place ("81st" looks like 81st of 100 players)
+const pc = (v) => `${Math.round(v * 100)}%`;
+export const GRADE_HELP = "#/about?section=grades";
+// same cut-offs as grades.py: lowest score percentile for each letter
+export const CUTOFFS = [["S", 0.95], ["A+", 0.90], ["A", 0.83], ["A-", 0.75], ["B+", 0.63], ["B", 0.42], ["B-", 0.32],
+  ["C+", 0.24], ["C", 0.17], ["C-", 0.11], ["D", 0.05], ["F", 0]];
+export const LETTERS = CUTOFFS.map(([l]) => l);
+export const letterFor = (p) => CUTOFFS.find(([, cut]) => p >= cut)[0];
+
+// The emblem is the in-game HUD's ability-point diamond (hud__ability_point_indicator_active.png): a rounded
+// diamond with a soft glow, letter upright. Colours from the game's UI: souls gold for S, the WON stamp's green
+// for A, bone for B, the LOST stamp's orange for C, deep red for D. The letter itself carries the grade, so
+// colour is never the only cue.
+export function gradeBadge(letter, { size = "", award = null, tip = null } = {}) {
+  if (!letter) return null;
+  const base = letter.charAt(0), mod = letter.slice(1).replace("-", "\u2212");
+  return h("span", { class: `gr-badge b-${base}${size ? ` ${size}` : ""}`, role: "img", "aria-label": `grade ${letter}`, "data-tip": tip ?? null },
+    h("b", {}, base, mod ? h("sup", {}, mod) : null),
+    award ? h("i", { class: "gr-award", "aria-label": award === "mvp" ? "best on the winning team" : "best on the losing team" }, award === "mvp" ? "MVP" : "ACE") : null);
+}
+
+const AWARD_TEXT = { mvp: "Best player on the winning team", ace: "Best player on the losing team" };
+
+function fmtMeasure(m) {
+  if (m.value == null) return "–";
+  if (/share|rate|presence|participation/.test(m.key)) return pct(m.value);
+  if (m.key === "unspent_minutes") return `${m.value.toFixed(1)} min of income`;
+  if (/per_10|denies|deaths|powerups/.test(m.key)) return Number.isInteger(m.value) ? String(m.value) : m.value.toFixed(1);
+  return fmtValue(m.value, Math.abs(m.value) >= 1000 ? "souls" : "number");
+}
+
+// the review's grade card: letter, place in this game, award, the five categories against the lobby and the team
+export function gradeCard(meta, g, lobby, { you = "You" } = {}) {
+  if (!g) return null;
+  const cat = (c) => h("details", { class: "gr-cat" },
+    h("summary", {},
+      h("span", { class: "nm" }, c.label),
+      h("span", { class: "gr-track", "aria-hidden": "true" },
+        h("i", { class: "fill", style: { width: `${c.you * 100}%` } }),
+        h("i", { class: "mk lobby", style: { left: `${c.lobby * 100}%` }, "data-tip": `Lobby average: better than ${pc(c.lobby)} of games on their heroes` }),
+        h("i", { class: "mk team", style: { left: `${c.team * 100}%` }, "data-tip": `Your team's average: better than ${pc(c.team)} of games on their heroes` })),
+      h("b", { "data-tip": `Better than ${pc(c.you)} of games on this hero` }, pc(c.you))),
+    h("ul", {}, c.measures.map((m) => h("li", {}, h("span", {}, m.label), h("b", {}, fmtMeasure(m)), h("span", { class: "muted" }, `better than ${pc(m.pct)}`)))));
+  const sorted = [...g.categories].sort((a, b) => (b.you - b.lobby) - (a.you - a.lobby));
+  const up = sorted[0], down = sorted.at(-1);
+  const why = [
+    up.you - up.lobby > 0.04 ? `${up.label} lifted it (better than ${pc(up.you)} of games on your hero; lobby average ${pc(up.lobby)})` : null,
+    down.you - down.lobby < -0.04 ? `${down.label.toLowerCase()} held it back (better than ${pc(down.you)}; lobby average ${pc(down.lobby)})` : null,
+  ].filter(Boolean).join("; ");
+  const teams = [0, 1].map((t) => (lobby ?? []).filter((p) => p.team === t));
+  return h("section", { class: "gr-card" },
+    h("div", { class: "gr-head" },
+      gradeBadge(g.letter, { size: "xl" }),
+      h("div", {},
+        h("h3", {}, "Game grade"),
+        h("p", { class: "gr-place" }, h("b", {}, `${ordinal(g.place)} of ${g.of}`), " in this game", g.award ? h("span", { class: "gr-award-text" }, AWARD_TEXT[g.award]) : null),
+        h("p", { class: "gr-why" }, `Better than ${pct(g.pct)} of graded games. `, why ? `${why.charAt(0).toUpperCase()}${why.slice(1)}.` : ""),
+        h("a", { class: "gr-help", href: GRADE_HELP }, "How grades are made"))),
+    h("div", { class: "gr-cats" },
+      h("div", { class: "gr-legend", "aria-hidden": "true" }, h("span", {}, h("i", { class: "sw" }), `${you}: better than this share of games on your hero`), h("span", {}, h("i", { class: "mk lobby" }), "lobby average"), h("span", {}, h("i", { class: "mk team" }), "your team")),
+      g.categories.map(cat),
+      h("p", { class: "note-line" }, "Open a category for its measures.")),
+    lobby?.length ? h("div", { class: "gr-lobby" },
+      teams.map((ps, t) => h("div", { class: "gr-team" }, ps.map((p) => h("span", { class: `gr-player${p.you ? " you" : ""}`, "data-tip": `${heroName(meta, p.hero_id)}: ${p.letter}, ${ordinal(p.place)} in the game` },
+        heroIcon(meta, p.hero_id, { small: true }), gradeBadge(p.letter, { size: "sm", award: p.award })))))) : null);
+}
+
+// the About page section: how a grade is made, in plain words, with the numbers behind the choices
+export function gradeExplainer() {
+  const cut = [["S", "the top 5%"], ["A+", "top 10%"], ["A", "top 17%"], ["A-", "top 25%"], ["B+", "top 37%"],
+    ["B", "top 58% (the middle game)"], ["B-", "top 68%"], ["C+", "top 76%"], ["C", "top 83%"], ["C-", "top 89%"], ["D", "top 95%"], ["F", "the bottom 5%"]];
+  const cats = [
+    ["Laning", "souls at 10:00, souls against your lane opponents at 10:00, last hits and denies by 10:00, deaths before 10:00"],
+    ["Farming", "souls per minute, souls at 20:00, permanent power-ups"],
+    ["Fighting", "hero damage per minute, healing and barriers on allies per minute, kill participation, team fights you were in, bullets landed on heroes per minute, headshot rate"],
+    ["Staying alive", "deaths per 10 minutes, share of the game spent dead (late deaths count more: respawns grow from about 8 s to 85 s), souls held unspent"],
+    ["Objectives", "objective damage per minute, being there when your team took a structure, being at the mid-boss when your team took it"],
+  ];
+  return h("section", { class: "gr-explain", id: "grades" },
+    h("h2", {}, "How game grades are made"),
+    h("p", { class: "lede" }, "A grade says how well you played one game next to the other eleven players in it, from S at the top to F at the bottom. It is built in four steps, and none of them looks at who won."),
+    h("ol", { class: "gr-steps" },
+      h("li", {}, h("b", {}, "Each measure is compared with the same hero. "),
+        "Every number becomes a percentile among all games on that hero in the benchmark (the high-level matches this app collects, since the latest patch). A support's farm is judged against supports, a carry's against carries. Lower-is-better numbers such as deaths are turned around, so higher always means better."),
+      h("li", {}, h("b", {}, "Measures are averaged into five categories, and the categories count equally. "),
+        h("ul", {}, cats.map(([n, d]) => h("li", {}, h("b", {}, `${n}: `), d)))),
+      h("li", {}, h("b", {}, "The game is compared with the other players in it. "),
+        "Your average is set against the whole lobby (60%) and against your own five teammates (40%). The lobby part means a good game for the winning side shows; the team part means a strong game in a loss still counts, and a quiet game carried by your team doesn't get a free S."),
+      h("li", {}, h("b", {}, "The result becomes a letter by fixed cut-offs. "),
+        "Your score is placed among all graded games, and the letter follows from where it lands. S and F are the rare ends, the best and the worst 5% of games, with no plus or minus. The middle game is a B, so an ordinary game doesn't read as a failing one.")),
+    h("div", { class: "gr-cuts" }, cut.map(([l, d]) => h("span", {}, gradeBadge(l, { size: "sm" }), d))),
+    h("h3", {}, "Why this formula"),
+    h("p", {}, "We tried several and checked each one on games it hadn't seen:"),
+    h("ul", { class: "gr-why-list" },
+      h("li", {}, h("b", {}, "A formula fitted to winning "), "predicted the result of the game very well, but the same player's grade jumped around from game to game (consistency 0.2 between halves of their games). KDA behaves the same way. That's a grade for being on the winning team, not for playing well."),
+      h("li", {}, h("b", {}, "Comparing only within your team "), "ignored the result completely: half of the top grades went to losses."),
+      h("li", {}, h("b", {}, "The 60/40 mix "), "keeps grades consistent for the same player (0.67), still follows the game (it tells wins from losses about 75% of the time), gives 15% of the top 10% grades to players who lost, and treats every hero alike: on every hero the middle game beats between 48% and 52% of all graded games.")),
+    h("p", { class: "muted small" }, "Best player on the winning team (MVP) and on the losing team (ACE) are marked separately; they are awards, not part of the grade. Grades need the game's position data and stats, so they appear on reviewed games."));
+}

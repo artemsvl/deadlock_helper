@@ -4,6 +4,7 @@ import { renderBadges } from "./badges.js";
 import { economyWindow } from "./economy.js";
 import { renderHeatmap } from "./heatmap.js";
 import { renderLadder } from "./ladder.js";
+import { gradeBadge } from "./grades.js";
 import { DEFAULT_WINDOW, WINDOWS, deathsBlock, heroPool, matchups, personalBests, recordCard, sessionsBlock, skillProfile, skippedItems, steadiness, winLoss, windowBar, windowLabel, winningNumbers, worthKnowing } from "./overview.js";
 import { renderProgress } from "./progress.js";
 
@@ -85,10 +86,23 @@ export async function renderMe(view, accountId, params) {
 
   const gamesSection = h("section", { class: "section", style: { marginTop: 0 } },
     note ? h("p", { class: "muted small" }, note) : null,
-    shown.length ? h("div", { class: "tickets" }, shown.slice(0, 25).map((m) => ticket(meta, m, account))) :
+    shown.length ? h("div", { class: "tickets with-grades" }, shown.slice(0, 25).map((m) => ticket(meta, m, account))) :
       h("p", { class: "empty" }, "No normal-mode games found for this account."));
   if (tab === "games") {
     view.replaceChildren(banner, tabBar, gamesSection);
+    // grade the games on screen that haven't been reviewed yet (any account), then fill the letters in
+    const missing = shown.slice(0, 25).filter((m) => !m.grade && m.game_mode === 1);
+    if (missing.length) {
+      for (const el of gamesSection.querySelectorAll(".tk-nograde")) { el.textContent = "…"; el.dataset.tip = "Grading this game…"; }
+      const gq = new URLSearchParams({ limit: "25" });
+      if (heroFilter) gq.set("hero_id", heroFilter);
+      api(`/api/players/${account}/grades?${gq}`).then(({ grades }) => {
+        for (const m of shown.slice(0, 25)) if (!m.grade && grades[String(m.match_id)]) m.grade = grades[String(m.match_id)];
+        gamesSection.querySelector(".tickets")?.replaceChildren(...shown.slice(0, 25).map((m) => ticket(meta, m, account)));
+      }).catch(() => {
+        for (const el of gamesSection.querySelectorAll(".tk-nograde")) { el.textContent = "–"; el.dataset.tip = "Couldn't grade this game: open its review"; }
+      });
+    }
     return null;
   }
   if (tab === "map") {
@@ -128,7 +142,10 @@ export async function renderMe(view, accountId, params) {
   const planSlot = h("div", {});
   view.replaceChildren(banner, tabBar, h("div", { class: "ov-page" }, barSlot, recordSlot, focusSlot, profileSlot, statsSlot, patternsSlot, bestsSlot, planSlot));
   // the match-history parts render first; the hero table gains the per-hero profile once the reviews are in
-  let ov = null, heroProfiles = null;
+  let ov = null, heroProfiles = null, gradeInfo = null, recordTitle = "";
+  // letters on the game marks: every game's last known grade, the fresh ones from the reviews on top
+  const renderRecord = () => ov && recordSlot.replaceChildren(recordCard(meta, ov, { account, heroFilter, title: recordTitle,
+    grades: { ...(ov.grades ?? {}), ...(gradeInfo?.grades ?? {}) } }));
   const renderStats = () => ov && statsSlot.replaceChildren(...[worthKnowing(ov), sessionsBlock(ov), heroPool(meta, ov, (hid) => overviewHref(hid), heroProfiles)].filter(Boolean));
 
   const oq = new URLSearchParams({ window: win });
@@ -137,8 +154,16 @@ export async function renderMe(view, accountId, params) {
     .then((o) => {
       const title = `${windowLabel(win, o.patch_since)}${heroFilter ? ` on ${heroName(meta, heroFilter)}` : ""}`;
       barSlot.replaceChildren(windowBar(win, (w) => overviewHref(heroFilter, w), o.patch_since, o.totals?.games ?? 0));
-      recordSlot.replaceChildren(recordCard(meta, o, { account, heroFilter, title }));
       ov = o;
+      recordTitle = title;
+      renderRecord();
+      // games in the window that were never graded (older than the reviewed ones): grade them in the background
+      const ungraded = o.games.filter((g) => !(o.grades ?? {})[String(g.match_id)]).length;
+      if (ungraded && o.games.length <= 100) {
+        const gq = new URLSearchParams({ limit: String(o.games.length) });
+        if (heroFilter) gq.set("hero_id", heroFilter);
+        api(`/api/players/${account}/grades?${gq}`).then(({ grades }) => { ov.grades = { ...(ov.grades ?? {}), ...grades }; renderRecord(); }).catch(() => {});
+      }
       renderStats();
       bestsSlot.replaceChildren(...[personalBests(meta, o, account)].filter(Boolean));
     })
@@ -154,6 +179,7 @@ export async function renderMe(view, accountId, params) {
       patternsSlot.replaceChildren(...rest);
       planSlot.replaceChildren(...(plan ? [plan] : []));
       if (p.hero_profiles) { heroProfiles = p.hero_profiles; renderStats(); }
+      if (p.grades && Object.keys(p.grades).length) { gradeInfo = { grades: p.grades, typical: p.grade_typical }; renderRecord(); }
     })
     .catch((err) => patternsSlot.replaceChildren(h("p", { class: "error" }, `Couldn't read your games: ${err.message}`)));
   return null;
@@ -180,6 +206,9 @@ function ticket(meta, m, account) {
       nameArt(meta, m.hero_id)),
     h("span", { class: "info" },
       stamp(m.won ? "Won" : "Lost", { won: m.won }),
+      h("span", { class: "tk-grade" }, m.grade
+        ? gradeBadge(m.grade.letter, { size: "md", award: m.grade.award, tip: `Grade ${m.grade.letter}: ${ordinal(m.grade.place)} of ${m.grade.of} in this game${m.grade.award ? `, best on the ${m.grade.award === "mvp" ? "winning" : "losing"} team` : ""}` })
+        : h("span", { class: "tk-nograde", "data-tip": "Graded once the game is reviewed: open its review" }, "–")),
       h("span", { class: "big" }, `${m.kills}/${m.deaths}/${m.assists}`),
       h("span", { class: "big hide-sm" }, soulsTag(m.net_worth)),
       h("span", { class: "muted hide-sm" }, m.duration_s ? clock(m.duration_s) : ""),

@@ -2,6 +2,7 @@
 import { economyWindow } from "./economy.js";
 import { postGame } from "./postgame.js";
 import { threatList } from "./counterplay.js";
+import { gradeCard } from "./grades.js";
 import { ACTIVITY_LABEL, ACTIVITY_ORDER, activityColor, api, claudeBlock, cssVar, INVEST_BONUS, loadPlot, plotStyle, SLOT_VARS, clock, dateTime, fmtValue, getMeta, h, heroBanner, itemIcon, ordinal, pbar, pct, souls, soulsTag, stamp, swatch, tabs } from "../ui.js";
 
 const ZONE_LABEL = {
@@ -79,7 +80,7 @@ function summaryPane(r, meta, matchId, accountId) {
 
   const econ = economyWindow(r.economy, { tierName, title: "Your souls at 10:00, by source",
     note: "Trooper souls come in two parts: the last hit, then an orb you have to shoot before the enemy denies it." });
-  return h("div", {}, olderNote(r, meta), postGame(meta, matchId, r.player.slot), context,
+  return h("div", {}, olderNote(r, meta), gradeCard(meta, r.grade, r.lobby_grades), postGame(meta, matchId, r.player.slot), context,
     h("div", { class: "split" }, written, h("div", {}, gapList, lobby)), econ ? h("div", { style: { marginTop: "1.6rem" } }, econ) : null);
 }
 

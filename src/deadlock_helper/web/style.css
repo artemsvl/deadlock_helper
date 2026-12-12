@@ -2160,3 +2160,51 @@ span.gr-badge > b sup { font-size: 0.55em; margin-left: 0.02em; vertical-align: 
 .gr-progress-stat > span:not(.gr-badge) { display: grid; }
 .gr-progress-stat > span:not(.gr-badge) b { color: var(--bone); font-weight: 600; }
 .gr-progress-stat small { font-size: var(--fs-xs); color: var(--bone-3); }
+
+/* ------------------------------------------------------------------ By rank tab (views/ladder.js), classes prefixed lad- */
+.lad-head { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 1.6rem; align-items: center; padding: 1.6rem 2rem; border-radius: 10px;
+  background: radial-gradient(60% 140% at 0% 50%, #85b5ff22, transparent 70%), linear-gradient(#22201d, #181715); border: 1px solid #34312c; box-shadow: 0 20px 40px #0009; }
+.lad-emblem { width: 112px; height: 112px; object-fit: contain; filter: drop-shadow(0 6px 18px #85b5ff55); }
+.lad-head .ctx { font-size: var(--fs-s); color: var(--bone-2); }
+.lad-head h2 { font-size: clamp(2rem, 4vw, 3rem); line-height: 1; margin: 0.15rem 0 0.6rem; }
+.lad-head .lede { font-size: 0.95rem; max-width: 80ch; }
+.lad-sep-wrap { margin-top: 3.2rem; }
+.lad-sep-wrap > h2 { font-size: clamp(1.5rem, 2.4vw, 1.9rem); margin-bottom: 0.5rem; }
+.lad-sep-wrap > .lede { font-size: 0.95rem; margin-bottom: 1.2rem; max-width: 85ch; }
+.lad-seps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1rem; }
+.lad-sep { padding: 1.1rem 1.2rem 1rem; border-radius: 10px; background: #1f1e1c; border: 1px solid #34312c; border-top: 3px solid #7d766b; display: grid; align-content: start; }
+.lad-sep.hi { border-top-color: #3fae9a; }
+.lad-sep.lo { border-top-color: #d0674c; }
+.lad-sep h3 { font-size: 1rem; line-height: 1.25; min-height: 2.5em; }
+.lad-sep .lad-range { margin-top: 0.3rem; font-size: var(--fs-xs); color: var(--bone-2); }
+.lad-sep .lad-range i { font-style: normal; color: var(--bone-3); }
+.lad-sep .lad-range small { display: block; color: var(--bone-3); font-size: 0.7rem; }
+/* the track: eleven rank emblems evenly spaced, your typical game as a bone pin */
+.lad-sep .track { position: relative; height: 62px; margin: 0.7rem 0.6rem 0.2rem; }
+.lad-sep .track .line { position: absolute; left: 0; right: 0; top: 30px; height: 2px; background: #3a3631; }
+.lad-sep .track .rk { position: absolute; top: 20px; width: 22px; height: 22px; margin-left: -11px; border-radius: 50%; display: grid; place-items: center; background: #1f1e1c; cursor: help; }
+.lad-sep .track .rk img { width: 20px; height: 20px; object-fit: contain; opacity: 0.75; }
+.lad-sep .track .rk.mine { box-shadow: 0 0 0 2px var(--builds-light); }
+.lad-sep .track .rk.mine img { opacity: 1; }
+.lad-sep .track .you { position: absolute; top: 0; transform: translateX(-50%); display: grid; justify-items: center; z-index: 1; }
+.lad-sep .track .you b { padding: 0.05rem 0.4rem; border-radius: 4px; background: var(--bone); color: #1d1712; font: 800 0.7rem/1.3 var(--font-display); white-space: nowrap; }
+.lad-sep .track .you::after { content: ""; width: 2px; height: 26px; background: var(--bone); }
+.lad-sep .track .you.below b, .lad-sep .track .you.above b { background: #d0674c; color: #1d1712; }
+.lad-sep .track .you.below::after, .lad-sep .track .you.above::after { background: #d0674c; }
+.lad-sep .lad-verdict { margin-top: 0.4rem; font-size: var(--fs-s); color: var(--bone-2); }
+.lad-sep .lad-verdict b { color: var(--bone); font-family: var(--font-display); }
+.lad-flat { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-top: 1rem; padding: 0.8rem 1rem; border-radius: 10px; background: #1f1e1c; border: 1px solid #34312c; }
+.lad-flat .lbl { font-size: var(--fs-s); color: var(--bone-2); margin-right: 0.3rem; }
+.lad-flat-chip { display: inline-flex; gap: 0.45rem; align-items: baseline; padding: 0.25rem 0.65rem; border-radius: 999px; background: #2b2926; font-size: var(--fs-xs); color: var(--bone-2); cursor: help; }
+.lad-flat-chip b { color: var(--bone); font-weight: 600; }
+.lad-sep-wrap .note-line { margin-top: 0.6rem; font-size: var(--fs-xs); color: var(--bone-3); }
+.lad-detail { margin-top: 2.4rem; }
+.lad-detail > summary { cursor: pointer; color: var(--bone-2); margin-bottom: 1rem; }
+.lad-detail .progress-legend { margin: 0.4rem 0 1rem; }
+@media (max-width: 1100px) { .lad-seps { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 560px) { .lad-seps { grid-template-columns: 1fr; } }
+@media (max-width: 760px) {
+  .lad-head { grid-template-columns: 1fr; padding: 1.3rem 1.2rem; }
+
+  .lad-emblem { width: 80px; height: 80px; }
+}

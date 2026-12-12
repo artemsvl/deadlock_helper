@@ -474,6 +474,10 @@ def create_app(paths: Paths, local_only: bool = False) -> FastAPI:
             fetch_recent(acc, hero_id)  # a pack has none of your games until they're opened
         view = ladder_view(paths, acc, hero_id, benchmark_since(paths))
         view["level"] = estimate_level(paths, acc) if acc is not None else None
+        if not summary_pack:
+            from .ladder import rank_separators
+
+            view["separators"] = rank_separators(paths, acc, hero_id)
         return _json(view)
 
     @app.get("/api/hero-pool")

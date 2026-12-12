@@ -39,6 +39,13 @@ def _positive_property(item: dict[str, Any], key: str) -> bool:
         return False
 
 
+def other_mode_item(raw: dict[str, Any]) -> bool:
+    """Items of other game modes (Street Brawl: tier 5, 9999 souls, art under /brawl/). They never show
+    up in standard matches, so they're left out of item lists and the counter catalogue."""
+    image = raw.get("shop_image") or raw.get("image") or ""
+    return "/brawl/" in image or (raw.get("item_tier") or 0) > 4
+
+
 @dataclass
 class ItemInfo:
     name: str

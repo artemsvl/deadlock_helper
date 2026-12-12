@@ -31,8 +31,48 @@ export async function api(path) {
   return r.json();
 }
 
+export async function post(path, body = {}) {
+  const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  let data = null;
+  try { data = await r.json(); } catch { /* not JSON */ }
+  if (!r.ok) throw new Error(data?.detail ?? r.statusText);
+  return data;
+}
+
 let metaPromise = null;
 export const getMeta = () => (metaPromise ??= api("/api/meta"));
+
+// Whose games "My games" shows: the account saved in this browser, else the server's
+// DEADLOCK_ACCOUNT_ID. Saved per browser, so friends sharing one server each keep their own.
+const ACCOUNT_KEY = "dh.account";
+export function storedAccount() {
+  try {
+    const v = localStorage.getItem(ACCOUNT_KEY);
+    return v && /^\d+$/.test(v) ? Number(v) : null;
+  } catch { return null; }
+}
+let mePromise = null;
+export function setStoredAccount(id) {
+  try {
+    if (id == null) localStorage.removeItem(ACCOUNT_KEY);
+    else localStorage.setItem(ACCOUNT_KEY, String(id));
+  } catch { /* storage blocked: the choice lasts until reload */ }
+  mePromise = null;
+}
+export function forgetMe() { mePromise = null; }
+export const getMe = () => (mePromise ??= api("/api/me").then((me) => ({ ...me, server_account_id: me.account_id, account_id: storedAccount() ?? me.account_id })));
+
+// Account id from what people have at hand: the Steam32 id, a SteamID64, or a Steam profile link
+// with the SteamID64 in it. Custom profile names (/id/<name>) can't be resolved offline.
+const STEAM64_BASE = 76561197960265728n;
+export function parseAccount(text) {
+  const t = String(text ?? "").trim();
+  const m = t.match(/(\d{5,20})/);
+  if (!m) return null;
+  const n = BigInt(m[1]);
+  const id = n > STEAM64_BASE ? n - STEAM64_BASE : n;
+  return id > 0n && id < 2n ** 32n ? Number(id) : null;
+}
 
 export const cssVar = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
@@ -340,7 +380,7 @@ export function claudeBlock({ text, available, url, matchId = null, intro, butto
   }
   if (text) show(text);
   else if (available) body.replaceChildren(h("p", { style: { marginBottom: "0.8rem" } }, intro), button(buttonLabel, false));
-  else body.replaceChildren(h("p", {}, "Add ANTHROPIC_API_KEY to .env and restart the server to get this written by Claude."));
+  else body.replaceChildren(h("p", {}, "Add a Claude API key under ", h("a", { href: "#/settings" }, "Settings"), " to get this written by Claude."));
   return h("div", { class: "note-wrap" }, note);
 }
 

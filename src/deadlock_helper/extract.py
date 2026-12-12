@@ -28,7 +28,7 @@ import polars as pl
 from .assets import Assets
 from .activity import activity_minutes
 from .impact import player_extra
-from .features import damage_table, objectives_table, player_features, sources_table
+from .features import damage_table, hero_stacks_table, objectives_table, player_features, sources_table
 from .geometry import (
     COMBAT_NEUTRAL,
     COMBAT_NPC,
@@ -43,7 +43,7 @@ from .geometry import (
 
 TABLES = (
     "matches", "players", "items", "stats", "deaths", "positions", "zone_minutes",
-    "objectives", "damage", "fights", "player_features", "sources", "activity_minutes", "player_extra",
+    "objectives", "damage", "fights", "player_features", "sources", "activity_minutes", "player_extra", "hero_stacks",
 )
 
 # Stat-snapshot fields kept as columns (all scalar numeric fields of `stats` entries).
@@ -291,6 +291,7 @@ def extract_match(
     tables["activity_minutes"] = activity_minutes(tables["positions"], tables["players"], tables["fights"],
                                                   tables["objectives"], geom.objective_positions)
     tables["player_extra"] = player_extra(match_id, info, tables)
+    tables["hero_stacks"] = hero_stacks_table(match_id, info, assets.abilities if assets else {})
     return tables
 
 

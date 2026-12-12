@@ -1,6 +1,9 @@
 // Hero grid and hero detail: movement by minute, item timings, buys against an enemy.
 import { abilityBody, abilityIcon, ACTIVITY_LABEL, ACTIVITY_ORDER, activityColor, api, clock, investCards, itemTimeline, slotLegend, cssVar, getMeta, h, heroBanner, heroIcon, heroName, heroVars, itemIcon, loadPlot, nameArt, pct, plotStyle, rateRange, segmented, shopCard, SLOT_VARS, souls, sortableTable, swatch, tabs, tilt, ZONE_VARS } from "../ui.js";
 
+// "1123" -> [["1", 2], ["2", 1], ["3", 1]]: consecutive points into the same ability, merged
+const runs = (seq) => seq.reduce((acc, x) => (acc.length && acc.at(-1)[0] === x ? acc.at(-1)[1]++ : acc.push([x, 1]), acc), []);
+
 
 const SORTS = [
   ["games", "Most played", (r) => r.games],
@@ -391,7 +394,8 @@ function playstylesSection(data, meta, heroNameText, heroId = null) {
       h("div", { class: "row" }, h("span", {}, "Abilities"),
         h("span", {}, `Most points by 15:00 into `,
           abilityRef(s.ability_focus.slot) ?? (s.ability_focus.name ?? abilityName(s.ability_focus.slot)),
-          order ? [h("br"), "First upgrades: ", [...order.order].map((n, i) => [i ? " › " : "", abilityRef(n) ?? abilityName(n)])] : null)),
+          order ? [h("br"), "First upgrades: ", runs([...order.order]).map(([n, k], i) => [i ? h("span", { class: "seq-sep", "aria-hidden": "true" }, "→") : "",
+            abilityRef(n) ?? abilityName(n), k > 1 ? h("span", { class: "seq-x" }, `×${k}`) : ""])] : null)),
       h("dl", { class: "plan" },
         h("div", {}, h("dt", {}, "Leaves lane"), h("dd", {}, minutes(p.left_lane_s))),
         h("div", {}, h("dt", {}, "Souls at 10:00"), h("dd", {}, p.nw_10 != null ? souls(p.nw_10) : "–")),

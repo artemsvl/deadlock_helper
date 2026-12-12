@@ -63,10 +63,10 @@ function summaryPane(r, meta, matchId, accountId) {
     h("h3", { style: { marginBottom: "0.9rem" } }, "Biggest gaps"),
     gaps.length ? h("div", { class: "gap-list" }, gaps.map((c) => h("div", { class: "gap" },
       h("div", { class: "top" }, h("span", { class: "label" }, c.label),
-        h("span", { class: "vals" }, "you ", h("b", {}, fmtValue(c.value, c.unit)),
-          c.peer_median != null ? ["   your level ", fmtValue(c.peer_median, c.unit)] : null,
-          c.tier_median != null && tierName ? [`   ${tierName} `, fmtValue(c.tier_median, c.unit)] : null,
-          "   top ", fmtValue(c.median, c.unit))),
+        h("span", { class: "vals" }, h("span", {}, "you ", h("b", {}, fmtValue(c.value, c.unit))),
+          c.peer_median != null ? h("span", {}, "your level ", fmtValue(c.peer_median, c.unit)) : null,
+          c.tier_median != null && tierName ? h("span", {}, `${tierName} `, fmtValue(c.tier_median, c.unit)) : null,
+          h("span", {}, "top ", fmtValue(c.median, c.unit)))),
       pbar(c)))) : h("p", { class: "muted" }, "Nothing clearly below the benchmark."),
     h("p", { class: "small muted", style: { marginTop: "0.9rem" } }, "Dot: where your game lands among top players' games. Grey band: their middle half. \"Your level\" is the median of recent games by players you get matched with."));
 
@@ -103,7 +103,7 @@ function fightsPane(r, _meta, matchId) {
       (won ? `, ${converted} of them followed by a structure or the mid-boss within 90 s` : "") + ". " +
       (farming ? `You were farming elsewhere when ${farming} started. ` : "") +
       "Times open the replay 10 seconds before the fight."),
-    h("table", { class: "table" },
+    h("div", { class: "table-scroll" }, h("table", { class: "table" },
       h("thead", {}, h("tr", {}, h("th", {}, "When"), h("th", {}, "You"), h("th", { class: "num" }, "Heroes"),
         h("th", { class: "num" }, "Kills / losses"), h("th", {}, "Result"), h("th", {}, "Then"), h("th", {}, "First to die"))),
       h("tbody", {}, fights.map((f) => {
@@ -114,10 +114,11 @@ function fightsPane(r, _meta, matchId) {
           h("td", { class: "num" }, `${f.allies} v ${f.enemies}`),
           h("td", { class: "num" }, `${f.killed} / ${f.lost}`),
           h("td", { class: f.result === "won" ? "up" : f.result === "lost" ? "down" : "muted" }, f.result),
-          h("td", { class: f.converted ? "up" : "muted", "data-tip": "Did the winners take a structure or the mid-boss within 90 s?" },
+          h("td", { class: f.converted ? (f.result === "won" ? "up" : "down") : "muted", "data-tip": "Did the winners take a structure or the mid-boss within 90 s?" },
             f.converted == null ? "–" : f.converted ? (f.result === "won" ? "took an objective" : "they took an objective") : (f.result === "won" ? "nothing taken" : "nothing lost")),
-          h("td", {}, f.first_death ?? "–"));
-      }))));
+          h("td", {}, f.first_death ?? "–",
+            f.first_death_ally === false ? h("span", { class: "muted small" }, " (enemy)") : null));
+      })))));
 }
 
 function deathsPane(r, _meta, matchId) {

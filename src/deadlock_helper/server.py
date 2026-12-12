@@ -4,31 +4,45 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 import time
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 import polars as pl
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 
-from . import coach, patterns
-from .analysis import DISPLAY_ZONES, Dataset
+from . import badges, coach, friends, overview, patterns
+from .analysis import DISPLAY_ZONES, Dataset, benchmark_since
 from .api import APIError, get_json_sync
-from .assets import Assets, ensure_ui_assets
-from .config import Paths, my_account_id
+from .assets import Assets, ensure_ui_assets, other_mode_item
+from .build import scan
+from .config import (
+    DEFAULT_CACHE_MB,
+    Paths,
+    cache_limit_mb,
+    my_account_id,
+    save_settings,
+    setting,
+    setting_source,
+    use_settings,
+)
 from .discover import leaderboard_lookup
 from .extract import extract_match
 from .geometry import ZONE_TO_DISPLAY, MapGeometry
+from .heatmap import has_positions
 from .matchdata import load_or_fetch
 from .review import build_review
 from .tooltips import ability_tooltip, item_tooltip
+from .userdata import ensure_built, has_local, save_local, scan_mine
 
 WEB_DIR = Path(__file__).parent / "web"
-REVIEW_FORMAT = 13  # bump when review/playstyle logic changes so cached reviews are rebuilt
+REVIEW_FORMAT = 25  # bump when review/playstyle logic changes so cached reviews are rebuilt
 
 
 def _json(obj: Any) -> Response:
@@ -71,7 +85,7 @@ def build_meta(paths: Paths, geom: MapGeometry) -> dict[str, Any]:
             "shop": bool(i.get("shopable")) and not i.get("disabled"),
         }
         for i in raw_items
-        if i.get("type") == "upgrade"
+        if i.get("type") == "upgrade" and not other_mode_item(i)
     }
     ranks_file = paths.assets / "ranks.json"
     if not ranks_file.exists():
@@ -101,7 +115,7 @@ def map_objects(map_asset: dict[str, Any]) -> dict[str, Any]:
     from .fights import MIDBOSS_POS
 
     e = map_asset.get("entities") or {}
-    xy = lambda o: [round(o["position"][0]), round(o["position"][1])]  # noqa: E731
+    xy = lambda o: [round(o["position"][0]), round(o["position"][1])]
     return {
         "camps": [{"kind": c.get("kind"), "xy": xy(c), "icon": c.get("icon"), "spawn_s": CAMP_SPAWN_S.get(c.get("kind"), 120)}
                   for c in map_asset.get("neutral_camps") or []],
@@ -229,8 +243,35 @@ class _NoCacheStatic(StaticFiles):
         return response
 
 
-def create_app(paths: Paths) -> FastAPI:
+LOOPBACK = {"127.0.0.1", "localhost", "::1"}
+
+
+def _hostname(netloc: str) -> str:
+    return (urlsplit(f"//{netloc}").hostname or "").lower()
+
+
+def install_guard(app: FastAPI, local_only: bool) -> None:
+    """Refuse cross-site writes (a page elsewhere posting to the app) and, when the server only
+    listens on loopback, any request addressed to another host name (DNS rebinding)."""
+
+    @app.middleware("http")
+    async def guard(request: Request, call_next: Any) -> Any:
+        host = request.headers.get("host", "")
+        if local_only and _hostname(host) not in LOOPBACK:
+            return Response("Open the app at http://127.0.0.1", status_code=403)
+        if request.method not in ("GET", "HEAD", "OPTIONS"):
+            origin = request.headers.get("origin")
+            if origin and urlsplit(origin).netloc != host:
+                return Response("Cross-site request refused", status_code=403)
+        return await call_next(request)
+
+
+def create_app(paths: Paths, local_only: bool = False) -> FastAPI:
+    """`local_only`: the server listens on loopback, so refuse requests whose Host isn't a loopback
+    name (a web page that rebinds its own domain to 127.0.0.1 can't read or change anything)."""
     app = FastAPI(title="deadlock-helper", docs_url="/api/docs", openapi_url="/api/openapi.json")
+    use_settings(paths.root)
+    install_guard(app, local_only)
     assets = Assets.load(paths)  # also caches heroes/items/map JSON and the minimap under paths.assets
     ensure_ui_assets(paths)
     ability_icons = {
@@ -246,7 +287,17 @@ def create_app(paths: Paths) -> FastAPI:
         for hero, ids in assets.abilities.items() for n, a in enumerate(ids) if a in raw_by_id
     }
     meta["hero_abilities"] = {hero: [a for a in ids if a] for hero, ids in assets.abilities.items()}
-    dataset = Dataset(paths, assets=assets)
+    from .summary import SummaryDataset, is_summary
+
+    from .build import add_shot_columns, backfill_stacks
+
+    add_shot_columns(paths)  # one-time: tables built before the shots-by-target measures
+    if paths.table_dir("matches").exists() and not paths.table_dir("hero_stacks").exists():
+        # one-time, a few minutes: ability stacks for games built before the table existed, read from the
+        # raw matches; the dataset picks the table up when it's complete
+        threading.Thread(target=lambda: backfill_stacks(paths), name="backfill-stacks", daemon=True).start()
+    summary_pack = is_summary(paths)  # a summary pack: the benchmark's results, no benchmark rows (summary.py)
+    dataset: Any = SummaryDataset(paths, assets=assets) if summary_pack else Dataset(paths, assets=assets)
 
     def leaderboard() -> dict[int, dict[str, Any]]:
         return leaderboard_lookup(pl.read_parquet(paths.leaderboard)) if paths.leaderboard.exists() else {}
@@ -311,7 +362,11 @@ def create_app(paths: Paths) -> FastAPI:
         cp = dataset.counterplay()
         if cp is None:
             raise HTTPException(404, "no `sources` table yet: run `deadlock-helper build`")
-        return _json({"threats": cp.threat_answers(hero_id, top), "tags": {str(i): sorted(t) for i, t in cp.tags.items()}})
+        from .counters import GROUPS, ITEMS
+
+        triggers = {str(cp.id_by_name[n]): c.group for n, c in ITEMS.items() if n in cp.id_by_name}
+        return _json({"threats": cp.threat_answers(hero_id, top), "tags": {str(i): sorted(t) for i, t in cp.tags.items()},
+                      "triggers": triggers, "groups": {k: {"threat": v[0], "answer_label": v[1]} for k, v in GROUPS.items()}})
 
     @app.get("/api/counterplay/responses")
     def get_responses(item: int, side: str = "enemy", hero_id: int | None = None, top: bool = False) -> Response:
@@ -377,7 +432,11 @@ def create_app(paths: Paths) -> FastAPI:
         from .validate import run_checks
 
         f = paths.root / "validation.json"
-        if refresh or not f.exists() or (paths.tables.exists() and f.stat().st_mtime < max(
+        if paths.lite:  # a benchmark pack ships the checks; it can't rerun them without positions
+            if not f.exists():
+                raise HTTPException(404, "this benchmark pack has no accuracy checks")
+            result = json.loads(f.read_text())
+        elif refresh or not f.exists() or (paths.tables.exists() and f.stat().st_mtime < max(
                 (p.stat().st_mtime for p in paths.tables.rglob("*.parquet")), default=0)):
             result = run_checks(paths)
         else:
@@ -392,6 +451,8 @@ def create_app(paths: Paths) -> FastAPI:
         from .ladder import estimate_level, ladder_view
 
         acc = account if account is not None else my_account_id()
+        if acc is not None and paths.lite:
+            fetch_recent(acc, hero_id)  # a pack has none of your games until they're opened
         view = ladder_view(paths, acc, hero_id, benchmark_since(paths))
         view["level"] = estimate_level(paths, acc) if acc is not None else None
         return _json(view)
@@ -405,14 +466,24 @@ def create_app(paths: Paths) -> FastAPI:
         acc = account if account is not None else my_account_id()
         if acc is None:
             raise HTTPException(400, "no account: set DEADLOCK_ACCOUNT_ID or pass ?account=")
+        if paths.lite:
+            fetch_recent(acc, None)
         level = estimate_level(paths, acc)
         target = tier if tier is not None else min(11, (level["tier"] + 1) if level else 7)
         return _json({"tier": target, "level": level, "heroes": hero_pool(paths, acc, target, benchmark_since(paths))})
 
     @app.get("/api/heatmap")
     def get_heatmap(phase: str = "early", hero_id: int | None = None, account: int | None = None) -> Response:
-        """Where you spent a phase of the game and where you died, next to players one tier up."""
-        from .heatmap import PHASES, heat, your_rows
+        """Where you spent a phase of the game and where you died, next to players one tier up on
+        the same heroes (in the proportions you play them)."""
+        from .heatmap import (
+            PHASES,
+            ZONE_LABELS,
+            grid_cells,
+            has_positions,
+            heat,
+            your_rows,
+        )
 
         if phase not in PHASES:
             raise HTTPException(400, f"phase must be one of {list(PHASES)}")
@@ -420,18 +491,82 @@ def create_app(paths: Paths) -> FastAPI:
         if acc is None:
             raise HTTPException(400, "no account: set DEADLOCK_ACCOUNT_ID or pass ?account=")
         dataset.refresh()
-        mine = heat(paths, your_rows(paths, acc, hero_id), phase, geom.radius)
+        try:
+            ensure_recent(acc, hero_id)
+        except httpx.HTTPError:
+            pass  # history unreachable: use the games already built
+        mine_rows = your_rows(paths, acc, hero_id)
+        mine = heat(paths, mine_rows, phase, geom.radius, geom)
         level = dataset.level_tier(acc)
-        label, rows = None, pl.DataFrame()
-        if level is not None and level < 11:
-            ref, scope = dataset.tier_reference(hero_id if hero_id is not None else -1, level + 1)
-            if not ref.is_empty():
-                rows, label = ref.select("match_id", "player_slot"), {"tier": level + 1, "scope": scope}
-        if rows.is_empty() and hero_id is not None:
-            ref = dataset.hero_features(hero_id, top_only=True)
-            rows, label = ref.select("match_id", "player_slot"), {"tier": None, "scope": "leaderboard players"}
-        them = heat(paths, rows.head(400), phase, geom.radius) if not rows.is_empty() else None
-        return _json({"phase": phase, "you": mine, "them": them, "them_label": label, "radius": geom.radius})
+        up = dataset.tier_up(level) if level is not None else None
+        if summary_pack:
+            label, them = None, None
+            for tier in ([up] if up is not None else []) + [0]:
+                weights, scope = summary_mix(mine_rows, tier)
+                if weights:
+                    them = dataset.heat_mix(tier, weights, phase, grid_cells(paths, tier, weights, phase))
+                    label = {"tier": tier, "scope": scope} if tier else {"tier": None, "scope": f"leaderboard players {scope}"}
+                    break
+            return _json({"phase": phase, "you": mine, "them": them, "them_label": label, "radius": geom.radius,
+                          "zone_labels": ZONE_LABELS})
+        label, rows, spec = None, pl.DataFrame(), None
+        if up is not None:
+            rows, scope, spec = benchmark_mix(mine_rows, up)
+            if not rows.is_empty():
+                label = {"tier": up, "scope": scope}
+        if rows.is_empty():  # level unknown (or top tier): leaderboard players on the same heroes
+            rows, scope, spec = benchmark_mix(mine_rows, 0)
+            if not rows.is_empty():
+                label = {"tier": None, "scope": f"leaderboard players {scope}"}
+        # a benchmark pack has no positions table: the benchmark's cells come from the precomputed grids
+        cells = grid_cells(paths, spec[0], spec[1], phase) if spec and not has_positions(paths) else None
+        them = heat(paths, rows, phase, geom.radius, geom, cells) if not rows.is_empty() else None
+        return _json({"phase": phase, "you": mine, "them": them, "them_label": label, "radius": geom.radius,
+                      "zone_labels": ZONE_LABELS})
+
+    def summary_mix(mine: pl.DataFrame, tier: int) -> tuple[dict[int, float], str]:
+        """benchmark_mix() for a summary pack: your heroes that have a stored map benchmark at `tier`, in
+        your proportions; all heroes at the tier when they cover less than half your games."""
+        counts = mine.group_by("hero_id").len() if not mine.is_empty() else pl.DataFrame()
+        weights = {int(h): float(n) for h, n in counts.iter_rows() if dataset.heat_size(int(h), tier)}
+        if weights and sum(weights.values()) >= 0.5 * mine.height:
+            return weights, "on your heroes" if counts.height > 1 else "on this hero"
+        if tier and dataset.heat_size(-1, tier):
+            return {-1: 1.0}, "on all heroes"
+        return {}, ""
+
+    def benchmark_mix(mine: pl.DataFrame, tier: int, total: int = 400) -> tuple[pl.DataFrame, str, tuple[int, dict[int, float]] | None]:
+        """Up to `total` games of players at `tier` (0 = leaderboard players), on your heroes in your
+        proportions. Heroes with too few games at that tier are left out; all heroes at the tier when
+        none has enough. Also returns the mix as (tier, {hero: weight}) for the precomputed grids
+        (-1 = all heroes)."""
+        counts = mine.group_by("hero_id").len() if not mine.is_empty() else pl.DataFrame()
+        parts, covered, weights = [], 0, {}
+
+        def reference(hero: int) -> tuple[pl.DataFrame, str]:
+            if tier:
+                return dataset.tier_reference(hero, tier)
+            if hero == -1:
+                return pl.DataFrame(), ""
+            top = dataset.hero_features(hero, top_only=True)
+            return (top, "on this hero") if top.height >= 25 else (pl.DataFrame(), "")
+
+        for hero, n in counts.iter_rows():
+            ref, scope = reference(hero)
+            if ref.is_empty() or scope != "on this hero":
+                continue
+            take = min(ref.height, max(1, round(total * n / mine.height)))
+            parts.append(ref.select("match_id", "player_slot").sort("match_id", "player_slot").sample(take, seed=0))
+            covered += n
+            weights[int(hero)] = float(n)
+        if parts and covered >= 0.5 * mine.height:
+            many = len(counts) > 1
+            return pl.concat(parts), "on your heroes" if many else "on this hero", (tier, weights)
+        ref, scope = reference(-1)
+        if ref.is_empty():
+            return pl.DataFrame(), "", None
+        return (ref.select("match_id", "player_slot").sort("match_id", "player_slot").sample(min(total, ref.height), seed=0),
+                scope, (tier, {-1: 1.0}))
 
     @app.get("/api/plan")
     def get_plan(hero: int, vs: str = "", account: int | None = None) -> Response:
@@ -452,7 +587,8 @@ def create_app(paths: Paths) -> FastAPI:
     # ---------------------------------------------------------------- your matches + reviews
     @app.get("/api/me")
     def get_me() -> Response:
-        return _json({"account_id": my_account_id(), "coach_available": coach.available()})
+        return _json({"account_id": my_account_id(), "coach_available": coach.available(), "lite": paths.lite,
+                      "coach_model": coach.MODELS[coach.model()][0]})
 
     def remote_history(account_id: int) -> tuple[list[dict[str, Any]], str | None]:
         """Match history from the API, cached on disk for 30 min. The API can be slow, so wait
@@ -503,15 +639,17 @@ def create_app(paths: Paths) -> FastAPI:
         return hashlib.sha256(key.encode()).hexdigest()[:12]
 
     def review_for(match_id: int, account_id: int) -> dict[str, Any]:
-        """Structured review, cached in memory and on disk until the benchmark data changes."""
+        """Structured review, cached in memory and on disk until the benchmark data or the account's
+        estimated rank changes (which picks the "your level" and "one rank up" comparisons)."""
         dataset.refresh()
-        version = data_version()
+        version = f"{data_version()}-lv{dataset.level_tier(account_id)}"
         key = (match_id, account_id, version)
         if key not in review_cache:
             review = patterns.load_cached_review(paths, match_id, account_id, version)
             if review is None:
                 doc = load_or_fetch(paths, match_id)
                 tables = extract_match(doc, geom, assets, leaderboard())
+                keep_game(match_id, tables)
                 review = json.loads(json.dumps(build_review(dataset, assets, geom, tables, account_id, doc["match_info"]), default=str))
                 patterns.save_review(paths, match_id, account_id, version, review)
             review_cache[key] = review
@@ -519,11 +657,53 @@ def create_app(paths: Paths) -> FastAPI:
 
     review_cache: dict[tuple, dict[str, Any]] = {}
 
-    def patterns_for(account_id: int, hero_id: int | None, limit: int) -> dict[str, Any]:
+    def keep_game(match_id: int, tables: dict[str, pl.DataFrame]) -> None:
+        """Games opened in the app that aren't in the built tables are kept (userdata.py), so the
+        map, level estimate and game list can use them later without another download."""
+        if match_id not in built_ids() and not has_local(paths, match_id):
+            save_local(paths, match_id, tables)
+
+    built_cache: dict[str, Any] = {"frame": None, "ids": set()}
+
+    def built_ids() -> set[int]:
+        """Match ids built with everything a game page needs (recomputed when the dataset reloads).
+        A benchmark pack has no positions, so there every game you open gets its own local copy."""
+        dataset.refresh()
+        if not has_positions(paths):
+            return set()
+        if built_cache["frame"] is not dataset.matches:
+            ids = set() if dataset.matches.is_empty() else set(dataset.matches["match_id"].to_list())
+            built_cache.update(frame=dataset.matches, ids=ids)
+        return built_cache["ids"]
+
+    def fetch_recent(account_id: int, hero_id: int | None) -> None:
+        """ensure_recent(), quietly: an unreachable match history just means the games already built."""
+        try:
+            ensure_recent(account_id, hero_id)
+        except httpx.HTTPError:
+            pass
+
+    def ensure_recent(account_id: int, hero_id: int | None, n: int = 20) -> int:
+        """Build this account's last `n` normal-mode games that aren't built yet (downloads them)."""
         remote, _ = remote_history(account_id)
         games = [m for m in sorted(remote, key=lambda m: -(m.get("start_time") or 0)) if m.get("game_mode") == 1]
         if hero_id is not None:
             games = [m for m in games if m.get("hero_id") == hero_id]
+        lb = leaderboard()
+        return ensure_built(paths, [m["match_id"] for m in games[:n]], built_ids(),
+                            lambda doc: extract_match(doc, geom, assets, lb))
+
+    def window_games(account_id: int, hero_id: int | None, window: str) -> tuple[list[dict], list[dict], str | None]:
+        """(games in the window, the block before it, note) from the match history, newest first."""
+        if window not in overview.WINDOWS:
+            raise HTTPException(400, f"window must be one of {', '.join(overview.WINDOWS)}")
+        remote, note = remote_history(account_id)
+        games, previous = overview.select_window(overview.normal_games(remote, hero_id), window, benchmark_since(paths))
+        return games, previous, note
+
+    def patterns_for(account_id: int, hero_id: int | None, limit: int, window: str = "20") -> dict[str, Any]:
+        """Patterns over the newest `limit` games of the window (each one is downloaded and reviewed)."""
+        games, _, _ = window_games(account_id, hero_id, window)
         reviews, skipped = [], 0
         for m in games[:limit]:
             try:
@@ -533,11 +713,65 @@ def create_app(paths: Paths) -> FastAPI:
         summary = patterns.summarize(reviews)
         summary["skipped"] = skipped
         summary["hero_id"] = hero_id
+        summary["window"] = {"key": window, "games": len(games), "reviewed": len(reviews)}
+        if reviews:
+            summary["wins_vs_losses"] = overview.wins_vs_losses(summary, reviews)
+            ids = [r["match"]["match_id"] for r in reviews]
+            lf = scan_mine(paths, "players")
+            rows = (lf.filter(pl.col("match_id").is_in(ids)).select("match_id", "player_slot", "account_id", "hero_id", "hero_name", "team", "laning_lane")
+                    .unique(["match_id", "hero_id", "team"]).collect() if lf is not None else pl.DataFrame())
+            expected, expected_hero = {}, {}
+            for hid in {r["player"]["hero_id"] for r in reviews}:
+                lm = dataset.lane_matchups(hid, min_games=8)
+                if lm.get("overall") and lm["overall"].get("lane_diff") is not None:
+                    expected_hero[hid] = lm["overall"]["lane_diff"]
+                for mu in lm.get("matchups", []):
+                    if mu.get("lane_diff") is not None:
+                        expected[(hid, mu["enemy"])] = mu["lane_diff"]
+            summary["matchups"] = overview.matchups(reviews, rows, account_id, expected, expected_hero)
+            summary["profile"] = overview.skill_profile(summary)
+            summary["thresholds"] = overview.personal_thresholds(summary, reviews)
+            summary["death_map"] = death_points(reviews, rows)
+            if hero_id is None:  # the same profile per hero, for heroes with enough reviewed games
+                by_hero: dict[int, list] = {}
+                for r in reviews:
+                    by_hero.setdefault(r["player"]["hero_id"], []).append(r)
+                summary["hero_profiles"] = {
+                    str(hid): {"games": len(rs), **prof} for hid, rs in by_hero.items() if len(rs) >= 3
+                    and (prof := overview.skill_profile(patterns.summarize(rs)))}
         return summary
 
+    def death_points(reviews: list[dict[str, Any]], players: pl.DataFrame) -> list[dict[str, Any]]:
+        """Where you died in the reviewed games, turned so your own base is always at the bottom (the
+        map is point-symmetric, as in heatmap.py), with the minute and who killed you."""
+        lf = scan_mine(paths, "deaths")
+        if lf is None or not reviews:
+            return []
+        mine = {(r["match"]["match_id"], r["player"]["slot"]): (r["player"]["team"], bool(r["match"]["won"])) for r in reviews}
+        ids = list({k[0] for k in mine})
+        d = lf.filter(pl.col("match_id").is_in(ids)).select("match_id", "player_slot", "killer_slot", "time_s", "x", "y").unique().collect()
+        heroes = {(m, sl): h for m, sl, h in players.select("match_id", "player_slot", "hero_id").iter_rows()} if "player_slot" in players.columns else {}
+        out = []
+        for m, sl, ks, t, x, y in d.iter_rows():
+            if (m, sl) not in mine or x is None:
+                continue
+            team, won = mine[(m, sl)]
+            f = -1 if team == 1 else 1
+            out.append({"x": round(x * f), "y": round(y * f), "t": t, "match_id": m, "won": won, "killer": heroes.get((m, ks))})
+        return out
+
+    @app.get("/api/players/{account_id}/overview")
+    def get_overview(account_id: int, hero_id: int | None = None, window: str = "20") -> Response:
+        """The record and averages over the window, from the match history alone (no downloads)."""
+        games, previous, note = window_games(account_id, hero_id, window)
+        since = benchmark_since(paths)
+        everything = overview.normal_games(remote_history(account_id)[0])
+        return _json({**overview.history_overview(games, previous, with_pool=hero_id is None, all_games=everything), "window": window,
+                      "patch_since": since.isoformat() if since else None, "note": note})
+
     @app.get("/api/players/{account_id}/patterns")
-    def get_patterns(account_id: int, hero_id: int | None = None, limit: int = Query(15, le=40)) -> Response:
-        summary = patterns_for(account_id, hero_id, limit)
+    def get_patterns(account_id: int, hero_id: int | None = None, limit: int = Query(20, ge=1, le=40), window: str = "20") -> Response:
+        summary = patterns_for(account_id, hero_id, limit, window)
         hero = assets.hero_name(hero_id) if hero_id else None
         return _json({**summary, "coach_available": coach.available(),
                       "coach_text": coach.cached_patterns(paths, account_id, summary, hero) if summary["games"] else None})
@@ -550,6 +784,7 @@ def create_app(paths: Paths) -> FastAPI:
         if hero_id is not None:
             games = [m for m in games if m.get("hero_id") == hero_id]
         rows, measures, skipped = [], {}, 0
+        hero_bench: dict[int, dict[str, tuple[float | None, float | None]]] = {}
         for m in reversed(games[:limit]):
             try:
                 r = review_for(m["match_id"], account_id)
@@ -560,13 +795,41 @@ def create_app(paths: Paths) -> FastAPI:
             for c in r["comparisons"]:
                 measures.setdefault(c["key"], {k: c.get(k) for k in ("key", "label", "group", "unit", "direction", "why")})
                 values[c["key"]] = {k: c.get(k) for k in ("value", "median", "peer_median", "percentile")}
-            rows.append({"match_id": m["match_id"], "start_time": m.get("start_time"), "hero_id": m.get("hero_id"),
+            hero = r["player"]["hero_id"]
+            if hero not in hero_bench:
+                hero_bench[hero] = hero_medians(hero, account_id)
+            for k, (top, peer) in hero_bench[hero].items():
+                if k in values:
+                    values[k].update(hero_top=top, hero_peer=peer)
+            rows.append({"match_id": m["match_id"], "start_time": m.get("start_time"), "hero_id": hero,
                          "won": r["match"].get("won"), "values": values})
-        return _json({"games": rows, "measures": list(measures.values()), "skipped": skipped})
+        # one benchmark per measure for the whole window: each hero's median, weighted by how often
+        # you played it here (a review compares against the playstyle that game matched, which jumps)
+        bench = {}
+        for key in measures:
+            for side in ("hero_top", "hero_peer"):
+                vals = [g["values"][key][side] for g in rows if key in g["values"] and g["values"][key].get(side) is not None]
+                bench.setdefault(key, {})[side.removeprefix("hero_")] = sum(vals) / len(vals) if vals else None
+        return _json({"games": rows, "measures": list(measures.values()), "benchmarks": bench, "skipped": skipped})
+
+    def hero_medians(hero_id: int, account_id: int) -> dict[str, tuple[float | None, float | None]]:
+        """Median of each review measure for top players and for players at your level on this hero
+        (all its playstyles together)."""
+        from . import sketch
+        from .review import METRICS
+
+        def med(ref: dict[str, Any] | None, key: str) -> float | None:
+            sk = (ref or {}).get("m", {}).get(key)
+            return sketch.quantile(sk, 0.5) if sketch.count(sk) >= 10 else None
+
+        top = dataset.reference_summary(hero_id, None)
+        peer = dataset.level_summary(account_id, hero_id)
+        return {mt.key: (med(top, mt.key), med(peer, mt.key)) for mt in METRICS}
 
     @app.post("/api/players/{account_id}/patterns/coach")
-    def post_patterns_coach(account_id: int, hero_id: int | None = None, limit: int = Query(15, le=40), refresh: bool = False) -> Response:
-        summary = patterns_for(account_id, hero_id, limit)
+    def post_patterns_coach(account_id: int, hero_id: int | None = None, limit: int = Query(20, ge=1, le=40), window: str = "20",
+                            refresh: bool = False) -> Response:
+        summary = patterns_for(account_id, hero_id, limit, window)
         if not summary["enough"]:
             raise HTTPException(400, "Need at least 3 reviewed games for a plan.")
         try:
@@ -574,6 +837,122 @@ def create_app(paths: Paths) -> FastAPI:
             return _json({"text": coach.write_patterns(paths, account_id, summary, hero, refresh=refresh)})
         except coach.CoachError as e:
             raise HTTPException(503, str(e)) from e
+
+    # ---------------------------------------------------------------- badges
+    def badge_reference() -> dict[str, Any]:
+        """Per-hero thresholds and rarity from the benchmark tables (cached per data version)."""
+        dataset.refresh()
+        if summary_pack:
+            return dataset.badge_reference()
+        return badges.cached_reference(paths.root / "cache" / "badges", data_version(),
+                                       lambda: badges.frame(lambda t: scan(paths, t) if paths.table_dir(t).exists() else None))
+
+    def badge_case(account_id: int, limit: int, roasts: bool) -> dict[str, Any]:
+        """Badges in this account's last `limit` normal games (downloads the ones not built yet)."""
+        remote, note = remote_history(account_id)
+        ensure_recent(account_id, None, n=limit)
+        games = [m for m in sorted(remote, key=lambda m: -(m.get("start_time") or 0)) if m.get("game_mode") == 1][:limit]
+        built = built_ids()
+        ids = [m["match_id"] for m in games if m["match_id"] in built or has_local(paths, m["match_id"])]
+        ref = badge_reference()
+        starts = {m["match_id"]: m.get("start_time") for m in games}
+        if ids:
+            ev = badges.evaluate(badges.frame(lambda t: scan_mine(paths, t), ids), ref["thresholds"])
+            case = badges.player_case(ev, account_id, ref, starts, roasts=roasts)
+        else:
+            case = badges.player_case(pl.DataFrame(schema={"account_id": pl.UInt32, "match_id": pl.UInt64}).with_columns(
+                **{f"b_{b.key}": pl.lit(0, pl.Int8) for b in badges.BADGES}), account_id, ref, roasts=roasts)
+        kinds = sum(1 for b in case["badges"] if b["games"] and b["group"] != "roast")
+        info = {m["match_id"]: {"hero_id": m.get("hero_id"), "start_time": m.get("start_time"), "duration_s": m.get("match_duration_s"),
+                                "won": m.get("match_result") == m.get("player_team")} for m in games}
+        return {**case, "career": badges.career(remote, kinds), "reference_games": ref["games"], "note": note,
+                "game_info": {str(k): info.get(k) for k in case["per_game"]}}
+
+    @app.get("/api/players/{account_id}/badges")
+    def get_badges(account_id: int, limit: int = Query(20, ge=1, le=40), roasts: bool = True) -> Response:
+        try:
+            return _json(badge_case(account_id, limit, roasts))
+        except LookupError as e:
+            raise HTTPException(404, str(e)) from e
+
+    # ---------------------------------------------------------------- friends
+    def valid_account(v: Any) -> int:
+        s = str(v if v is not None else "").strip()
+        if not (s.isdigit() and 0 < int(s) < 2**32):
+            raise HTTPException(400, "Account id should be the Deadlock (Steam32) number.")
+        return int(s)
+
+    def owner(account: int | None) -> int:
+        acc = account if account is not None else my_account_id()
+        if acc is None:
+            raise HTTPException(400, "Set your account first (My games or Settings).")
+        return int(acc)
+
+    def friends_payload(acc: int) -> dict[str, Any]:
+        ids = friends.friend_ids(paths, acc)
+        mates = friends.party_mates(paths, acc)
+        by_mate = {m["account_id"]: m for m in mates}
+        suggestions = [m for m in mates if m["account_id"] not in ids and m["account_id"] != acc][:8]
+        prof = friends.profiles(paths, [acc, *ids, *(m["account_id"] for m in suggestions)])
+        row = lambda i: {"account_id": i, **prof.get(i, {}), "party": by_mate.get(i, {}).get("games"),
+                         "party_wins": by_mate.get(i, {}).get("wins")}
+        return {"account_id": acc, "you": {"account_id": acc, **prof.get(acc, {})},
+                "friends": [row(i) for i in ids], "suggestions": [row(m["account_id"]) for m in suggestions]}
+
+    @app.get("/api/friends")
+    def get_friends(account: int | None = None) -> Response:
+        return _json(friends_payload(owner(account)))
+
+    @app.post("/api/friends")
+    def post_friends(body: dict[str, Any] = Body(...)) -> Response:
+        """Add or remove a friend of `account` (anyone using this app can keep their own list)."""
+        acc = valid_account(body.get("account") if body.get("account") is not None else my_account_id())
+        friend = valid_account(body.get("friend"))
+        if friend == acc:
+            raise HTTPException(400, "That's your own account.")
+        friends.set_friend(paths, acc, friend, bool(body.get("add", True)))
+        return _json(friends_payload(acc))
+
+    def pair(acc: int, friend: int) -> dict[str, Any]:
+        mine, note_a = remote_history(acc)
+        theirs, note_b = remote_history(friend)
+        party = next((set(m["matches"]) for m in friends.party_mates(paths, acc) if m["account_id"] == friend), set())
+        return {"mine": mine, "theirs": theirs, "together": friends.together(mine, theirs, party), "note": note_a or note_b}
+
+    @app.get("/api/friends/{friend}")
+    def get_friend(friend: int, account: int | None = None) -> Response:
+        acc = owner(account)
+        p = pair(acc, friend)
+        prof = friends.profiles(paths, [acc, friend])
+        t = p["together"]
+        return _json({
+            "you": {"account_id": acc, **prof.get(acc, {}), **friends.summary(p["mine"])},
+            "friend": {"account_id": friend, **prof.get(friend, {}), **friends.summary(p["theirs"])},
+            "together": t, "squad": friends.squad_badges(t), "is_friend": friend in friends.friend_ids(paths, acc),
+            "note": p["note"],
+        })
+
+    TEAMWORK_TABLES = ("players", "positions", "fights", "deaths", "player_features")
+
+    def built_tables(match_id: int) -> dict[str, pl.DataFrame]:
+        lb = leaderboard()
+        ensure_built(paths, [match_id], built_ids(), lambda doc: extract_match(doc, geom, assets, lb))
+        out = {}
+        for t in TEAMWORK_TABLES:
+            lf = scan_mine(paths, t)
+            out[t] = lf.filter(pl.col("match_id") == match_id).collect() if lf is not None else pl.DataFrame()
+        if out["players"].is_empty():
+            raise LookupError(f"match {match_id} couldn't be built")
+        return out
+
+    @app.get("/api/friends/{friend}/teamwork")
+    def get_teamwork(friend: int, account: int | None = None, limit: int = Query(10, ge=1, le=25)) -> Response:
+        acc = owner(account)
+        t = pair(acc, friend)["together"]
+        res = friends.teamwork(paths, t["games"][:limit], acc, friend, built_tables)
+        res["squad"] = friends.squad_badges(t, res["totals"])
+        res["available"] = t["with"]["games"]
+        return _json(res)
 
     @app.get("/api/review/{match_id}/{account_id}")
     def get_review(match_id: int, account_id: int) -> Response:
@@ -595,18 +974,170 @@ def create_app(paths: Paths) -> FastAPI:
         except coach.CoachError as e:
             raise HTTPException(503, str(e)) from e
 
+
+    # ---------------------------------------------------------------- settings
+    def key_info(name: str) -> dict[str, Any]:
+        value = setting(name)
+        return {"set": value is not None, "source": setting_source(name),
+                "hint": f"…{value[-4:]}" if value and len(value) > 8 else ("set" if value else None)}
+
+    def dir_size(d: Path, pattern: str) -> tuple[int, int]:
+        files = [f.stat().st_size for f in d.glob(pattern)] if d.exists() else []
+        return len(files), sum(files)
+
+    def settings_payload() -> dict[str, Any]:
+        raw_n, raw_b = dir_size(paths.raw, "*/*.json.gz")
+        local_b = dir_size(paths.local, "tables/*/*.parquet")[1]
+        pack = json.loads(paths.pack_manifest.read_text()) if paths.lite else None
+        return {
+            "account_id": my_account_id(), "account_source": setting_source("account_id"),
+            "claude": {**key_info("anthropic_api_key"), "model": coach.model(),
+                       "models": [{"id": k, "name": n, "note": note} for k, (n, note) in coach.MODELS.items()]},
+            "deadlock_api": key_info("deadlock_api_key"),
+            "cache": {"lite": paths.lite, "limit_mb": cache_limit_mb(), "default_mb": DEFAULT_CACHE_MB,
+                      "raw_games": raw_n, "raw_mb": raw_b / 1e6,
+                      "local_games": dir_size(paths.local_table_dir("matches"), "*.parquet")[0],
+                      "local_mb": local_b / 1e6},
+            "data": {"lite": paths.lite, "root": str(paths.root),
+                     "pack": {k: pack.get(k) for k in ("source", "created", "synced", "since", "total_bytes")} if pack else None,
+                     "sync": sync_state(), **dataset.summary()},
+        }
+
+    def owner_only(request: Request) -> None:
+        if (request.client.host if request.client else "") not in LOOPBACK | {"testclient"}:
+            raise HTTPException(403, "Settings can only be changed on the computer that runs the app.")
+
+    @app.get("/api/settings")
+    def get_settings() -> Response:
+        dataset.refresh()
+        return _json(settings_payload())
+
+    @app.post("/api/settings")
+    def post_settings(request: Request, body: dict[str, Any] = Body(...)) -> Response:
+        """Fields left out stay as they are; "" or null removes a saved value (back to .env / default)."""
+        owner_only(request)
+        changes: dict[str, str | None] = {}
+        for name in ("anthropic_api_key", "deadlock_api_key"):
+            if name in body:
+                v = str(body[name] or "").strip()
+                if v and (len(v) > 400 or any(c.isspace() for c in v)):
+                    raise HTTPException(400, "That doesn't look like an API key.")
+                changes[name] = v or None
+        if "account_id" in body:
+            v = str(body["account_id"] or "").strip()
+            if v and not (v.isdigit() and 0 < int(v) < 2**32):
+                raise HTTPException(400, "Account id should be the Deadlock (Steam32) number.")
+            changes["account_id"] = v or None
+        if "cache_mb" in body:
+            v = str(body["cache_mb"] or "").strip()
+            if v and not (v.isdigit() and 50 <= int(v) <= 200_000):
+                raise HTTPException(400, "Cache size should be between 50 MB and 200 GB.")
+            changes["cache_mb"] = v or None
+        if "coach_model" in body:
+            v = str(body["coach_model"] or "")
+            if v and v not in coach.MODELS:
+                raise HTTPException(400, f"Unknown model {v!r}.")
+            changes["coach_model"] = v or None
+        save_settings(changes)
+        if paths.lite and "cache_mb" in changes:
+            from .config import cache_limit_bytes
+            from .matchdata import evict_raw
+
+            evict_raw(paths, cache_limit_bytes())
+        return _json(settings_payload())
+
+    @app.post("/api/settings/check-claude")
+    def post_check_claude(request: Request, body: dict[str, Any] = Body(default={})) -> Response:
+        """Try a key (the one typed in, else the saved one) with a free token count."""
+        owner_only(request)
+        model_id = body.get("model") if body.get("model") in coach.MODELS else None
+        try:
+            return _json({"ok": True, "message": coach.check_key(str(body.get("key") or "").strip() or None, model_id)})
+        except coach.CoachError as e:
+            return _json({"ok": False, "message": str(e)})
+
+    @app.post("/api/settings/clear-cache")
+    def post_clear_cache(request: Request) -> Response:
+        """Lite mode: delete downloaded raw matches (they come back when a game is opened again)."""
+        owner_only(request)
+        if not paths.lite:
+            raise HTTPException(400, "This data dir holds full data: its raw matches are the source of the tables.")
+        from .matchdata import evict_raw
+
+        removed = evict_raw(paths, 0)
+        replay.cache_clear()
+        return _json({"removed": removed, **settings_payload()})
+
+    sync_job: dict[str, Any] = {"running": False, "log": [], "result": None, "error": None, "check": None}
+    sync_lock = threading.Lock()
+
+    def sync_state() -> dict[str, Any]:
+        with sync_lock:
+            return {**sync_job, "log": sync_job["log"][-8:]}
+
+    def pack_source() -> str:
+        if not paths.lite:
+            raise HTTPException(400, "Updates come from a benchmark pack; this data dir is built locally.")
+        source = json.loads(paths.pack_manifest.read_text()).get("source")
+        if not source:
+            raise HTTPException(400, "No pack source recorded: run `deadlock-helper sync SOURCE` once.")
+        return source
+
+    @app.post("/api/settings/check-update")
+    def post_check_update(request: Request) -> Response:
+        owner_only(request)
+        from .pack import sync
+
+        try:
+            result = sync(paths, pack_source(), dry_run=True)
+        except (OSError, ValueError, httpx.HTTPError) as e:
+            raise HTTPException(502, f"Couldn't read the pack: {e}") from e
+        with sync_lock:
+            sync_job.update(check=result, result=None, error=None)
+        return _json(settings_payload())
+
+    @app.post("/api/settings/update")
+    def post_update(request: Request) -> Response:
+        owner_only(request)
+        from .pack import sync
+
+        source = pack_source()
+        with sync_lock:
+            if sync_job["running"]:
+                raise HTTPException(409, "An update is already running.")
+            sync_job.update(running=True, log=[], result=None, error=None)
+
+        def log(line: str) -> None:
+            with sync_lock:
+                sync_job["log"].append(line.strip())
+
+        def run() -> None:
+            try:
+                result = sync(paths, source, log=log)
+                with sync_lock:
+                    sync_job.update(result=result, check=None)
+            except Exception as e:  # reported on the page
+                with sync_lock:
+                    sync_job["error"] = f"{type(e).__name__}: {e}"
+            finally:
+                built_cache.update(frame=None, ids=set())
+                with sync_lock:
+                    sync_job["running"] = False
+
+        threading.Thread(target=run, daemon=True, name="pack-sync").start()
+        return _json(settings_payload())
+
     app.mount("/assets", StaticFiles(directory=paths.assets), name="assets")
     app.mount("/", _NoCacheStatic(directory=WEB_DIR, html=True), name="web")
     return app
 
 
 def serve(paths: Paths, host: str, port: int, open_browser: bool) -> None:
-    import threading
     import webbrowser
 
     import uvicorn
 
-    app = create_app(paths)
+    app = create_app(paths, local_only=host in LOOPBACK)
     url = f"http://{host}:{port}/"
     print(f"Serving on {url}  (Ctrl+C to stop)")
     if open_browser:

@@ -15,6 +15,7 @@ from datetime import datetime
 from typing import Any
 from urllib.parse import urlencode
 
+import httpx
 import polars as pl
 
 from .api import APIError, get_json_sync
@@ -72,19 +73,25 @@ def load_ladder(paths: Paths, hero_id: int | None, since: datetime | None) -> di
 
 
 def player_values(paths: Paths, account_id: int, hero_id: int | None) -> dict[str, Any]:
-    """Medians of the ladder measures over this account's built games (same definitions as the API)."""
-    players = scan(paths, "players").filter(pl.col("account_id") == account_id)
+    """Medians of the ladder measures over this account's built games (same definitions as the API):
+    benchmark tables and games built on demand (the only ones in a benchmark pack)."""
+    from .userdata import scan_mine
+
+    tables = {t: scan_mine(paths, t) for t in ("players", "stats", "matches")}
+    if any(lf is None for lf in tables.values()):
+        return {"games": 0}
+    players = tables["players"].filter(pl.col("account_id") == account_id)
     if hero_id is not None:
         players = players.filter(pl.col("hero_id") == hero_id)
     players = players.select("match_id", "player_slot", "kills", "deaths", "assists", "net_worth", "last_hits", "denies").collect()
     if players.is_empty():
         return {"games": 0}
     final = (
-        scan(paths, "stats").join(players.lazy().select("match_id", "player_slot"), on=["match_id", "player_slot"])
+        tables["stats"].join(players.lazy().select("match_id", "player_slot"), on=["match_id", "player_slot"])
         .sort("time_s").group_by("match_id", "player_slot").last()
         .select("match_id", "player_slot", "player_damage", "boss_damage").collect()
     )
-    dur = scan(paths, "matches").select("match_id", "duration_s").collect()
+    dur = tables["matches"].select("match_id", "duration_s").collect()
     d = players.join(final, on=["match_id", "player_slot"], how="left").join(dur, on="match_id")
     minutes = (pl.col("duration_s") / 60).clip(lower_bound=1)
     d = d.with_columns(
@@ -129,25 +136,69 @@ def ladder_view(paths: Paths, account_id: int | None, hero_id: int | None, since
 
 
 def estimate_level(paths: Paths, account_id: int) -> dict[str, Any] | None:
-    """Typical rank of the players you get matched with: their ranks in the peer matches
-    (`deadlock-helper peers`), excluding you. A stand-in for your own rank when you play unranked."""
+    """Typical rank of the players you get matched with, excluding you: a stand-in for your own rank
+    when you play unranked. From the peer matches (`deadlock-helper peers`) when they are this
+    account's; otherwise from the current ranks (deadlock-api) of the co-players in the account's
+    last games, which works for anyone without downloading more matches."""
     from .peers import load_peers
 
     info = load_peers(paths)
-    ids = (info or {}).get("matches") or []
-    if not ids:
-        return None
-    try:
-        r = (scan(paths, "players").filter(pl.col("match_id").is_in(ids) & (pl.col("account_id") != account_id) & pl.col("rank").is_not_null())
-             .select("rank").collect()["rank"])
-    except pl.exceptions.ColumnNotFoundError:
-        return None  # tables built before ranks were extracted
-    if r.is_empty():
+    if info and info.get("account_id") == account_id and info.get("matches"):
+        try:
+            r = (scan(paths, "players").filter(pl.col("match_id").is_in(info["matches"]) & (pl.col("account_id") != account_id)
+                                               & pl.col("rank").is_not_null()).select("rank").collect()["rank"])
+        except pl.exceptions.ColumnNotFoundError:
+            return None  # tables built before ranks were extracted
+        return _level(r)
+    return _level_from_co_players(paths, account_id)
+
+
+def _level(r: pl.Series, min_players: int = 0) -> dict[str, Any] | None:
+    r = r.filter(r > 0)
+    if r.len() < (min_players or MIN_LEVEL_PLAYERS):
         return None
     med = int(r.median())
     tiers = r.cast(pl.Int32) // 10
     dist = {int(t): int(n) for t, n in tiers.value_counts().iter_rows()}
     return {"rank": med, "tier": med // 10, "subrank": med % 10, "players": r.len(), "tiers": dist}
+
+
+LEVEL_GAMES = 20  # co-players of this many recent games...
+MIN_RANKED_CO_PLAYERS = 10  # ...of whom this many have a recent ranked badge (most players don't)
+LEVEL_CACHE_S = 86_400
+
+
+def _level_from_co_players(paths: Paths, account_id: int) -> dict[str, Any] | None:
+    from .userdata import account_matches, scan_mine
+
+    cache = paths.root / "cache" / "level" / f"{account_id}.json"
+    games = account_matches(paths, account_id).sort("match_id", descending=True).head(LEVEL_GAMES)["match_id"].to_list()
+    if cache.exists() and time.time() - cache.stat().st_mtime < LEVEL_CACHE_S:
+        saved = json.loads(cache.read_text())
+        if saved.get("games") == games:
+            return saved.get("level")
+    players = scan_mine(paths, "players")
+    if not games or players is None:
+        return None
+    co = (players.filter(pl.col("match_id").is_in(games) & (pl.col("account_id") != account_id) & (pl.col("account_id") > 0))
+          .select("account_id").unique().collect()["account_id"].to_list())
+    try:
+        rows = get_json_sync(f"/v1/players/rank?{urlencode({'account_ids': ','.join(map(str, co + [account_id]))})}", timeout=20)
+    except (APIError, httpx.HTTPError, ValueError):
+        return None  # offline or rate limited: try again next time
+    badges = {int(x["account_id"]): int(x.get("badge") or 0) for x in rows if x.get("account_id") is not None}
+    level = _level(pl.Series([badges.get(a, 0) for a in co], dtype=pl.Int32), MIN_RANKED_CO_PLAYERS)
+    if level is not None:
+        level["source"] = "co-players' ranks"
+    elif badges.get(account_id):  # few ranked co-players: the account's own ranked badge
+        level = _level(pl.Series([badges[account_id]], dtype=pl.Int32), 1)
+        level["source"] = "your rank"
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_text(json.dumps({"games": games, "level": level}))
+    return level
+
+
+MIN_LEVEL_PLAYERS = 20  # ranked co-players needed for a level estimate (about two games)
 
 
 _PCTS = (1, 5, 10, 25, 50, 75, 90, 95, 99)
@@ -181,7 +232,12 @@ POOL_MEASURES = ("player_damage_per_min", "boss_damage_per_min", "net_worth_per_
 def hero_pool(paths: Paths, account_id: int, target_tier: int, since: datetime | None, min_games: int = 1) -> list[dict[str, Any]]:
     """For each hero this account played: its games, wins and where its values fall among
     players of `target_tier` on that hero (percentiles), plus their average."""
-    games = (scan(paths, "players").filter(pl.col("account_id") == account_id)
+    from .userdata import scan_mine
+
+    players = scan_mine(paths, "players")
+    if players is None:
+        return []
+    games = (players.filter(pl.col("account_id") == account_id).unique(["match_id", "player_slot"])
              .group_by("hero_id").agg(games=pl.len(), wins=pl.col("won").sum()).collect())
     out = []
     for r in games.sort("games", descending=True).iter_rows(named=True):

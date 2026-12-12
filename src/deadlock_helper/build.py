@@ -21,6 +21,7 @@ from .config import Paths
 from .discover import leaderboard_lookup
 from .extract import TABLES, extract_match
 from .geometry import MapGeometry
+from .userdata import drop_local
 
 
 def scan(paths: Paths, table: str) -> pl.LazyFrame:
@@ -86,6 +87,7 @@ def build(paths: Paths, *, rebuild: bool = False, batch_size: int = 200) -> int:
         for name in [t for t in TABLES if t != "matches"] + ["matches"]:
             _write(paths.table_dir(name) / f"{part}.parquet", frames[name])
         built += len(frames["matches"])
+        drop_local(paths, {int(m) for df in frames["matches"] for m in df["match_id"]})
         print(f"  built {start + len(batch)}/{len(todo)}")
     backfill(paths)
     return built
@@ -143,13 +145,54 @@ def _extra_part(paths: Paths, stem: str, ids: list[int]) -> pl.DataFrame | None:
     return pl.concat(frames, how="vertical_relaxed") if frames else pl.DataFrame(schema=EXTRA_SCHEMA)
 
 
+def _stacks_part(paths: Paths, stem: str, ids: list[int], abilities: dict[int, list[int]] | None = None) -> pl.DataFrame:
+    from .features import STACK_SCHEMA, hero_stacks_table
+
+    abilities = abilities if abilities is not None else Assets.load(paths, with_minimap=False).abilities
+    frames = []
+    for m in ids:
+        f = paths.raw_file(int(m))
+        if not f.exists():
+            continue
+        try:
+            info = json.loads(gzip.decompress(f.read_bytes()))["match_info"]
+            frames.append(hero_stacks_table(int(info["match_id"]), info, abilities))
+        except Exception as e:  # one bad file must not stop the backfill
+            print(f"  ! {f.name}: {e!r}")
+    return pl.concat(frames, how="vertical_relaxed") if frames else pl.DataFrame(schema=STACK_SCHEMA)
+
+
+def backfill_stacks(paths: Paths) -> int:
+    """hero_stacks for parts built before the table existed, read from the raw matches (about 9 ms a game).
+    Parts go to a staging folder that becomes the table when complete, so the dataset doesn't reload once
+    per part while this runs (the server starts it in the background)."""
+    final, staging = paths.table_dir("hero_stacks"), paths.tables / "hero_stacks.staging"
+    if final.exists():
+        return 0
+    staging.mkdir(parents=True, exist_ok=True)
+    done = {p.stem for p in staging.glob("part-*.parquet")}
+    abilities = Assets.load(paths, with_minimap=False).abilities
+    todo = sorted(_parts(paths, "matches") - done)
+    for stem in todo:
+        ids = pl.read_parquet(paths.table_dir("matches") / f"{stem}.parquet", columns=["match_id"])["match_id"].to_list()
+        _write(staging / f"{stem}.parquet", [_stacks_part(paths, stem, ids, abilities)])
+    if final.exists():  # a build wrote new parts meanwhile: move ours in beside them
+        for f in staging.glob("part-*.parquet"):
+            if not (final / f.name).exists():
+                f.replace(final / f.name)
+        shutil.rmtree(staging)
+    else:
+        staging.rename(final)
+    return len(todo)
+
+
 BACKFILL = {"sources": _sources_part, "activity_minutes": _activity_part, "player_extra": _extra_part}
 
 
 def backfill(paths: Paths) -> int:
     """Write missing tables for already-built parts (same part name), so a new table needs no full rebuild."""
-    done = 0
-    for table, fn in BACKFILL.items():
+    done = add_shot_columns(paths) + backfill_stacks(paths)
+    for table, fn in {**BACKFILL, "hero_stacks": _stacks_part}.items():
         missing = sorted(_parts(paths, "matches") - _parts(paths, table))
         if missing:
             print(f"backfilling {table} for {len(missing)} parts")
@@ -159,6 +202,43 @@ def backfill(paths: Paths) -> int:
             if df is not None:
                 _write(paths.table_dir(table) / f"{stem}.parquet", [df])
                 done += 1
+    return done
+
+
+def add_shot_columns(paths: Paths) -> int:
+    """Add the shots-by-target columns (features.SHOT_COLUMNS) to player_features files built before
+    they existed, from the last stats snapshot of the same part (or the same local game). Rewrites only
+    files that lack them, so it's a no-op once done. All parts of a table must share one schema."""
+    from .features import FEATURE_SCHEMA, SHOT_COLUMNS
+
+    done = 0
+    pairs = [(paths.table_dir("player_features") / f"{s}.parquet", paths.table_dir("stats") / f"{s}.parquet")
+             for s in sorted(_parts(paths, "player_features"))]
+    local = paths.local_table_dir("player_features")
+    if local.exists():
+        pairs += [(f, paths.local_table_dir("stats") / f.name) for f in sorted(local.glob("*.parquet"))]
+    for feats_file, stats_file in pairs:
+        if set(SHOT_COLUMNS) <= set(pl.read_parquet_schema(feats_file)):
+            continue
+        feats = pl.read_parquet(feats_file)
+        if stats_file.exists():
+            last = (pl.read_parquet(stats_file, columns=["match_id", "player_slot", "time_s", "shots_hit", "shots_missed", "hero_bullets_hit"])
+                    .sort("time_s").group_by("match_id", "player_slot").last().drop("time_s"))
+            minutes = pl.max_horizontal(pl.col("duration_s").cast(pl.Float64) / 60, pl.lit(1.0))
+            hero = pl.min_horizontal(pl.col("hero_bullets_hit").fill_null(0), pl.col("shots_hit"))
+            feats = feats.join(last, on=["match_id", "player_slot"], how="left").with_columns(
+                hero_hits_per_min=hero / minutes,
+                other_hits_per_min=(pl.col("shots_hit") - hero) / minutes,
+                misses_per_min=pl.col("shots_missed") / minutes,
+            ).drop("shots_hit", "shots_missed", "hero_bullets_hit")
+        else:
+            feats = feats.with_columns(*(pl.lit(None, pl.Float64).alias(c) for c in SHOT_COLUMNS))
+        feats = feats.with_columns(*(pl.col(c).cast(pl.Float64) for c in SHOT_COLUMNS))
+        order = [c for c in FEATURE_SCHEMA if c in feats.columns] + [c for c in feats.columns if c not in FEATURE_SCHEMA]
+        _write(feats_file, [feats.select(order)])
+        done += 1
+    if done:
+        print(f"added shot columns to {done} player_features files")
     return done
 
 

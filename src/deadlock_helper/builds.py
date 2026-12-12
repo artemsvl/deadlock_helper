@@ -7,6 +7,7 @@ Players pick a published build before a match; `players.hero_build_id` records w
 from __future__ import annotations
 
 import asyncio
+import gzip
 import json
 from dataclasses import dataclass, field
 from typing import Any
@@ -140,12 +141,23 @@ async def fetch_builds(paths: Paths, build_ids: list[int], *, concurrency: int =
     return done
 
 
-def load_builds(paths: Paths) -> dict[int, Build]:
+BUNDLE = "builds.json.gz"  # the build library in one file (benchmark packs ship this, not cache/builds)
+
+
+def bundle_rows(paths: Paths) -> list[dict]:
+    """Every cached build that has one, as API rows."""
     cache = paths.root / "cache" / "builds"
+    rows = (json.loads(f.read_text()) for f in sorted(cache.glob("*.json"))) if cache.exists() else ()
+    return [r for r in rows if r.get("hero_build")]
+
+
+def load_builds(paths: Paths) -> dict[int, Build]:
+    rows = bundle_rows(paths)
+    bundle = paths.root / BUNDLE
+    if bundle.exists():
+        rows = json.loads(gzip.decompress(bundle.read_bytes())) + rows  # cached files win
     out = {}
-    for f in cache.glob("*.json") if cache.exists() else []:
-        row = json.loads(f.read_text())
-        if row.get("hero_build"):
-            b = Build.from_api(row)
-            out[b.build_id] = b
+    for row in rows:
+        b = Build.from_api(row)
+        out[b.build_id] = b
     return out

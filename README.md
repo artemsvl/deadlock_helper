@@ -9,15 +9,25 @@ second, along with item buy/sell times and soul sources.
 ```sh
 uv sync
 cp .env.example .env     # then fill in what you want (all optional)
-uv run pytest            # 61 tests, offline (fixture = a real match, trimmed)
+uv run pytest            # 96 tests, offline (fixture = a real match, trimmed)
 ```
 
-Settings in `.env` (gitignored):
+Settings live on the app's **Settings** page (`#/settings`): your account, the Claude key and
+model, the deadlock-api key, the cache size and, in lite mode, pack updates. They're saved in
+`<data dir>/settings.json` (owner-only file, never packed) and win over the same values in `.env`
+(gitignored), which still works:
 
-- `DEADLOCK_ACCOUNT_ID`: your account, for "My matches".
+- `DEADLOCK_ACCOUNT_ID`: your account, for "My matches". Without it the page asks once (Steam
+  profile link or account id) and remembers the answer in that browser.
 - `ANTHROPIC_API_KEY`: written match reviews with Claude. Without it you get the numbers only.
 - `DEADLOCK_API_KEY` (optional): higher deadlock-api.com rate limits.
 - `DEADLOCK_DATA_DIR` (optional): store data somewhere other than `./data`.
+- `DEADLOCK_CACHE_MB` (optional, lite mode only): how much downloaded match data to keep (default 500).
+- `DEADLOCK_COACH_MODEL` (optional): `claude-opus-5-5` (default), `claude-sonnet-5-5` or `claude-haiku-5-5`.
+
+The page only changes settings from the computer running the app: the server refuses writes from
+other sites (Origin check) and, when it listens on 127.0.0.1, requests addressed to any other host
+name (DNS rebinding). Keys are never sent back to the page, only their last four characters.
 
 What the analytics measure and why, with sources: [docs/game-knowledge.md](docs/game-knowledge.md).
 
@@ -57,6 +67,27 @@ uv run deadlock-helper serve        # http://127.0.0.1:8765, opens a browser tab
 ```
 
 - **My games** (home): your recent games and what keeps coming back across them, in tabs.
+  - **Overview:** pick the games it covers (last 20, last 50, since the patch, all games), in this order:
+    - the record with each game as a mark, souls per minute, deaths, last hits, KDA, game length and streak, with the
+      change against the same number of games before (match history: every game, no download);
+    - the one thing to work on next game;
+    - your game against players at your level as seven skills (laning, farming, staying alive, fighting, objectives,
+      items, miscellaneous: headshots, missed shots, permanent power-ups and, for heroes that build them, ability
+      stacks such as Vindicta's Assassinate or Grey Talon's Guided Owl), each the typical percentile of your games
+      among theirs, opening to the measures behind it. Stacks come from the game's per-player `ability_stats`
+      (table `hero_stacks`; games built before it are read from the raw matches once, in the background);
+    - your winning numbers: per measure, the value that best splits your own wins from losses ("1 death or fewer
+      from 10:00 to 20:00: 12 of 16 won"), drawn as a dot per game;
+    - where your results change: game in a session, right after a win or losses, game length, time of day, side;
+    - your sessions: how long they run, win rate by session length, and what happened when you played on after
+      two losses in a row;
+    - your heroes (all heroes view) with the skill profile per hero; how you die, with a map of your deaths (your
+      base always at the bottom); how steady your games are (every game on a line per measure); the recurring gaps;
+      where souls at 10:00 came from; lanes judged against how each matchup usually goes at 10:00, and enemy heroes;
+      what changes when you win; items you keep skipping; personal bests; and the training plan.
+    The parts from reviewed games read the newest 40 of the window (each is downloaded and compared with top
+    players). What to show follows what coaching guides and stat sites agree matters (deaths, souls per minute,
+    laning, objectives, hero pool, sessions); KDA and accuracy are left out of the headline on purpose.
   - **Recurring gaps:** measures below leaderboard players in most of your games, one per family.
     Each shows your usual value, players at your level (after `peers`), top players, and
     your usual rank inside your own lobbies.
@@ -65,7 +96,24 @@ uv run deadlock-helper serve        # http://127.0.0.1:8765, opens a browser tab
   - **Progress:** each measure across your games (souls at 10:00, last hits, hero damage, structures,
     time dead, team fights, and more), with a 5-game running median next to top players and your level.
   - **Games:** the list, each with a review and a replay.
+  - **Badges:** bronze / silver / gold medals for things done in your last 20 games (Lane Bully, Converter,
+    Comeback Kid, Untouchable, …: 30, plus 5 roasts you can hide), each with how rare that tier is in the benchmark
+    and a link to the game that earned it. "Top x% on your hero" badges use per-hero cut-offs, so a support isn't
+    judged on farm. Career badges (mastery, win streak, hero pool) come from the whole match history. Rules and
+    cut-offs are in `badges.py`; thresholds and rarity are cached per data version in `data/cache/badges/`.
   - Filter by hero. `#/player/<account>` opens anyone else's games.
+- **Friends:** the people you play with. Players who were in your party twice or more are suggested
+  (deadlock-api's mate stats); add anyone by account id or Steam link. The list is `data/friends.json`,
+  kept per account. A friend's page has four tabs:
+  - **Together:** win rate together vs each of you without the other (since your first game together),
+    games against each other, hero pairs, who ends richer, the games with both reviews and the replay, squad badges.
+  - **Compare:** your last 50 games each side by side (win rate, KDA, souls and last hits per minute, …),
+    recent form, rank, hero pools with the heroes you share.
+  - **Teamwork:** downloads up to 10 games together and reads both players' positions: time within 25 m of each
+    other (by phase, in wins vs losses), team fights taken together or alone and their win rate, deaths with the
+    other one close, laning together, and both players' numbers in those same games.
+  - **Badges:** both trophy cases, badge by badge.
+  Any player page (`#/player/<account>`) has "Compare with you" and "Add to friends".
 - **Plan a game:** pick your hero and the enemy team during hero select or the loading screen.
   - Your win rate against each enemy, and how often you win the lane against them.
   - The playstyle and published builds that did best against that lineup.
@@ -91,8 +139,10 @@ uv run deadlock-helper serve        # http://127.0.0.1:8765, opens a browser tab
 - **Counter-items:**
   - **Threat → answer:** for each threat, how often top players buy the answer when it's high vs otherwise,
     compared within the same hero, with the usual timing.
-  - **Buy vs buy:** pick an item. "An enemy bought it" lists what players buy in the 8 minutes after;
-    "you bought it" lists what the enemy team buys in answer (Bullet Lifesteal → Healbane 28% vs 2%).
+  - **Buy vs buy:** pick an item (by default only items that call for an answer). It lists the items that
+    answer it (curated in `counters.py` from the wiki, guides and r/DeadlockTheGame threads) and whether
+    high-level players hold them more often 8 minutes after it appears than in games of the same hero
+    without it. Mostly they don't: answers are bought proactively. Real reactions are marked.
 - **Pro matches:** recent high-level games, filtered by hero or by number of leaderboard players.
 - **Heroes** list, grouped by community role (late carry, off carry, frontliner, support, pick; from
   TPose Gaming's all-hero list, cross-checked with Metabot), by measured farm priority (core / flex / low
@@ -152,6 +202,63 @@ A wrong seed id rarely shares matches with other top players, so co-occurrence f
 In a test sample, every match with 4 or more seeds turned out to have 5–9 leaderboard players
 once all 12 accounts were known. Players get leaderboard labels (`lb_rank`, `lb_region`,
 `lb_candidates`) when built, so you can train on top players' decisions only.
+
+## Sharing: benchmark packs (lite mode)
+
+The full data is several GB of matches. A friend needs none of them, only what they add up to:
+
+```sh
+deadlock-helper pack ~/dh-pack     # ~60 MB: the benchmark's results, map grids, game assets
+```
+
+A pack holds no benchmark match data at all (`summary.py`), only:
+
+- **The finished hero, counter-item and match-list data**, from the same functions the pages use:
+  - hero overviews, playstyles, lanes and lane matchups, builds, top players;
+  - counter-items per enemy hero and per enemy item;
+  - threat answers and item responses.
+- **Reference distributions:** per hero, playstyle and rank tier, each review measure stored in a
+  few numbers (`sketch.py`). Counts and shares like 1/3 keep their exact distribution, so verdicts
+  are identical. Continuous measures keep 53 quantiles, so percentiles are within about a point.
+  Also stored: where the souls at 10:00 came from, investment timings, time use and the damage mix.
+- **Plan counts:** wins per playstyle, published build and enemy hero (`planner.py`). The plan is
+  rebuilt from these sums, so it's exact.
+- **Playstyle models** as plain numbers, assigning a game to the same style as the fitted model.
+- Badge cut-offs and rarity, and map benchmarks per rank tier and hero (time per zone, deaths,
+  plus `heat_grids.parquet`).
+
+Rank tiers come from the tier matches (`deadlock-helper tiers`): add lower tiers there and the pack
+covers them for kilobytes.
+
+Your own app uses the same summaries, computed from the rows, so both give the same reviews.
+Example games are just match ids: opening one downloads it like any other game.
+
+The pack is a folder with `manifest.json` (size and sha256 of every file). Host it anywhere static.
+A friend then runs:
+
+```sh
+uv tool install git+<this repo>
+DEADLOCK_DATA_DIR=~/dh-data deadlock-helper sync https://…/dh-pack    # again later: fetches only new files
+DEADLOCK_DATA_DIR=~/dh-data deadlock-helper serve
+```
+
+Everything after that is in the app: My games asks for their account, and Settings takes their own
+Claude key (optional), checks the pack for updates and downloads them.
+
+A synced data dir is in **lite mode** (`pack.json`):
+
+- **Their own games and replays** are downloaded from deadlock-api.com when first opened. Raw files
+  are a cache capped at `DEADLOCK_CACHE_MB`, least recently opened evicted first.
+- **Each game opened** is kept as a small local copy in `data/local/tables/` (positions included),
+  so reviews, the map, badges and the level estimate work without downloading it again.
+- **"Your level"** is the median current rank (deadlock-api `/v1/players/rank`) of the co-players
+  in their last 20 games. "Your level" uses that tier or the one below; "one tier up" uses the
+  next tier with games in the pack.
+
+`sync` refuses a data dir that holds full data, so it can't turn your raw matches into an evictable
+cache. It also only writes paths inside the data dir: never `raw/`, `local/`, `pack.json`,
+`settings.json` or `friends.json`. Packs of the older format (format 1, the tables themselves) are
+refused: make a new one.
 
 ## Tables
 

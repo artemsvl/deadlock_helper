@@ -9,9 +9,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-import numpy as np
 import polars as pl
 
+from . import sketch
 from .analysis import Dataset
 from .assets import Assets
 from .features import NEAR
@@ -27,6 +27,9 @@ class Metric:
     unit: str  # souls, pct, time, count, number
     weight: float = 1.0
     why: str = ""
+    # False: a low value can come from a gap elsewhere (little to lose when you farm little), so it can be
+    # flagged as a problem but never praised as a strength
+    praise: bool = True
 
 
 METRICS = [
@@ -36,16 +39,17 @@ METRICS = [
     Metric("last_hit_rate_10", "Last hits / troopers available by ~10:00", "Laning", +1, "pct", 1.2,
            "lane troopers are the main income all game"),
     Metric("lane_nw_diff_10", "Souls vs your lane opponents at 10:00", "Laning", +1, "souls", 1.3, "won or lost lane"),
+    Metric("denies_10", "Denies by 10:00", "Laning", +1, "count", 0.4, "each deny takes the orb's souls from your lane opponent"),
     Metric("deaths_0_10", "Deaths before 10:00", "Deaths", -1, "count", 1.0),
     Metric("deaths_10_20", "Deaths 10:00–20:00", "Deaths", -1, "count", 1.0),
     Metric("time_dead_share", "Share of the game spent dead", "Deaths", -1, "pct", 1.3,
            "respawn grows from ~8 s at 5 min to ~85 s at 40 min"),
     Metric("souls_lost_on_death", "Souls lost on death", "Deaths", -1, "souls", 1.2,
-           "unsecured jungle/crate souls drop when you die"),
+           "unsecured jungle/crate souls drop when you die", praise=False),
     Metric("deaths_isolated", "Deaths with no teammate nearby", "Deaths", -1, "count", 1.0),
     Metric("deaths_outnumbered", "Deaths while outnumbered", "Deaths", -1, "count", 1.0),
     Metric("deaths_while_rich", "Deaths while richer than the enemy average", "Deaths", -1, "count", 0.8,
-           "kills on a richer player pay up to +127% bounty"),
+           "kills on a richer player pay up to +127% bounty", praise=False),
     Metric("objectives_lost_while_dead", "Your structures lost while you were dead", "Deaths", -1, "count", 1.0,
            "late respawns (up to 90 s) give the enemy time to push"),
     Metric("deaths_before_enemy_midboss", "Deaths in the 90 s before the enemy took the mid-boss", "Deaths", -1, "count", 0.7,
@@ -75,8 +79,20 @@ METRICS = [
            "from breakables and statues"),
     Metric("hero_damage_per_min", "Hero damage per minute", "Fighting", +1, "number", 1.0),
     Metric("kill_participation", "Kill participation", "Fighting", +1, "pct", 0.8),
-    Metric("accuracy", "Shot accuracy", "Fighting", +1, "pct", 0.6),
+    # Shots split by target instead of one accuracy: the game counts hits on heroes but not misses on them,
+    # so overall accuracy rises with farming (troopers and camps rarely dodge) and says little about aim.
+    Metric("hero_hits_per_min", "Bullets landed on heroes per minute", "Fighting", +1, "count", 0.6,
+           "how often your gun reaches enemy heroes; damage per bullet comes from your items"),
+    Metric("other_hits_per_min", "Bullets landed on troopers, camps and objectives per minute", "Fighting", +1, "count", 0.4,
+           "farming and pushing with your gun"),
+    Metric("misses_per_min", "Shots missed per minute", "Fighting", -1, "count", 0.4,
+           "all targets: the game doesn't record which misses were aimed at heroes", praise=False),
+    # the usual formula, hits / (hits + misses) on any target; kept low-weight next to the split above
+    Metric("accuracy", "Shot accuracy (all targets)", "Fighting", +1, "pct", 0.3,
+           "hits divided by all shots, on heroes, troopers, camps and objectives alike, so farming with your gun raises it"),
     Metric("headshot_rate", "Headshot rate on heroes", "Fighting", +1, "pct", 0.6),
+    # only heroes that build stacks on an ability (features.hero_stacks_table); labelled per hero in build_review
+    Metric("ability_stacks", "Ability stacks", "Fighting", +1, "count", 0.5, "stacks the hero builds on an ability over a game"),
     Metric("left_lane_s", "First left lane for 20 s+", "Movement", 0, "time"),
     Metric("jungle_0_10", "Time in jungle, first 10 min", "Movement", 0, "pct"),
     Metric("other_lane_10_20", "Time in other lanes, 10–20 min", "Movement", 0, "pct"),
@@ -95,21 +111,22 @@ def _with_derived(df: pl.DataFrame) -> pl.DataFrame:
     return df
 
 
-def compare(value: float | None, ref: pl.Series, metric: Metric) -> dict[str, Any]:
-    vals = ref.drop_nulls().drop_nans().to_numpy() if ref.dtype in (pl.Float32, pl.Float64) else ref.drop_nulls().to_numpy()
+def compare(value: float | None, sk: dict[str, Any] | None, metric: Metric) -> dict[str, Any]:
+    """One measure against a benchmark distribution (a sketch: see sketch.py)."""
+    n = sketch.count(sk)
     out: dict[str, Any] = {"key": metric.key, "label": metric.label, "group": metric.group, "unit": metric.unit,
-                           "direction": metric.direction, "value": value, "why": metric.why, "n": int(len(vals))}
-    if value is None or len(vals) < 10:
+                           "direction": metric.direction, "value": value, "why": metric.why, "n": n}
+    if value is None or n < 10:
         out.update(verdict=None, percentile=None)
         return out
-    pct = float((np.sum(vals < value) + 0.5 * np.sum(vals == value)) / len(vals))
-    out.update(percentile=pct, median=float(np.median(vals)), p25=float(np.quantile(vals, 0.25)),
-               p75=float(np.quantile(vals, 0.75)))
+    pct = sketch.percentile(sk, value)
+    out.update(percentile=pct, median=sketch.quantile(sk, 0.5), p25=sketch.quantile(sk, 0.25),
+               p75=sketch.quantile(sk, 0.75))
     good = pct if metric.direction > 0 else 1 - pct
     if metric.direction == 0:
         out["verdict"] = "style"
     elif good >= GOOD:
-        out["verdict"] = "strength"
+        out["verdict"] = "strength" if metric.praise else "typical"
     elif good <= BAD:
         out["verdict"] = "improve"
     else:
@@ -135,6 +152,12 @@ def build_review(
             feats = {**feats, **{k: v for k, v in extra.row(0, named=True).items() if k not in ("match_id", "player_slot")}}
             if feats.get("unspent_per_min") is not None and feats.get("souls_per_min"):
                 feats["unspent_minutes"] = feats["unspent_per_min"] / feats["souls_per_min"]
+    stack_ability = None
+    if "hero_stacks" in tables and tables["hero_stacks"].height:
+        st = tables["hero_stacks"].filter(pl.col("player_slot") == slot)
+        if st.height:
+            feats["ability_stacks"] = st["ability_stacks"][0]
+            stack_ability = st["stack_ability_id"][0]
     match = tables["matches"].row(0, named=True)
 
     # playstyle
@@ -144,28 +167,30 @@ def build_review(
         my_items.setdefault(r["item_id"], r["bought_at_s"])
     style_idx = hs.assign(feats, my_items) if hs is not None else None
     style = next((s for s in hs.styles if s.get("index", 0) == style_idx), hs.styles[0]) if hs and hs.styles else None
-    ref, ref_label = dataset.reference(hero_id, style_idx if hs is not None and len(hs.styles) > 1 else None)
-    ref = _with_derived(ref) if not ref.is_empty() else ref
+    ref = dataset.reference_summary(hero_id, style_idx if hs is not None and len(hs.styles) > 1 else None)
 
-    comparisons = [compare(feats.get(m.key), ref[m.key] if m.key in ref.columns else pl.Series([]), m) for m in METRICS]
-    peer_ref, peer_label = dataset.peer_reference(hero_id)
-    if not peer_ref.is_empty():
-        peer_ref = _with_derived(peer_ref)
+    comparisons = [compare(feats.get(m.key), ref["m"].get(m.key), m) for m in METRICS]
+    if stack_ability is not None and stack_ability in assets.items:
+        for c in comparisons:
+            if c["key"] == "ability_stacks":
+                c["label"] = f"{assets.items[stack_ability].name} stacks"
+    peer_ref = dataset.level_summary(account_id, hero_id)
+    if peer_ref:
         for c, m in zip(comparisons, METRICS):
-            pc = compare(feats.get(m.key), peer_ref[m.key] if m.key in peer_ref.columns else pl.Series([]), m)
+            pc = compare(feats.get(m.key), peer_ref["m"].get(m.key), m)
             c.update(peer_median=pc.get("median"), peer_percentile=pc.get("percentile"), peer_verdict=pc.get("verdict"))
     # next rank tier up from the typical rank of the players this account gets matched with
     tier_info = None
     tier_ref = None
     level = dataset.level_tier(account_id)
-    if level is not None and level < 11:
-        tier_ref, scope = dataset.tier_reference(hero_id, level + 1)
-        if not tier_ref.is_empty():
-            tier_ref = _with_derived(tier_ref)
+    up = dataset.tier_up(level) if level is not None else None
+    if up is not None:
+        tier_ref = dataset.tier_summary(hero_id, up)
+        if tier_ref:
             for c, m in zip(comparisons, METRICS):
-                tc = compare(feats.get(m.key), tier_ref[m.key] if m.key in tier_ref.columns else pl.Series([]), m)
+                tc = compare(feats.get(m.key), tier_ref["m"].get(m.key), m)
                 c.update(tier_median=tc.get("median"), tier_percentile=tc.get("percentile"), tier_verdict=tc.get("verdict"))
-            tier_info = {"tier": level + 1, "level": level, "games": tier_ref.height, "scope": scope}
+            tier_info = {"tier": up, "level": level, "games": tier_ref["n"], "scope": tier_ref["label"]}
     improve = sorted((c for c in comparisons if c["verdict"] == "improve"), key=lambda c: -c["severity"])
     strengths = sorted((c for c in comparisons if c["verdict"] == "strength"), key=lambda c: -c["severity"])
 
@@ -175,8 +200,8 @@ def build_review(
         "player": {"account_id": account_id, "slot": slot, "hero_id": hero_id, "hero": assets.hero_name(hero_id),
                    "team": team, "lane": me["laning_lane"], "kills": me["kills"], "deaths": me["deaths"],
                    "assists": me["assists"], "net_worth": me["net_worth"]},
-        "reference": {"label": ref_label, "games": ref.height},
-        "peers": {"label": peer_label, "games": peer_ref.height} if not peer_ref.is_empty() else None,
+        "reference": {"label": ref["label"], "games": ref["n"]},
+        "peers": {"label": peer_ref["label"], "games": peer_ref["n"]} if peer_ref else None,
         "next_tier": tier_info,
         "economy": economy(feats, ref, peer_ref, tier_ref),
         "style": _style_summary(style, hs, assets) if style else None,
@@ -187,8 +212,8 @@ def build_review(
         "items": _item_review(tables, slot, my_items, style, hs, assets, match["duration_s"]),
         "counters": _counters(dataset, assets, players, hero_id, team, my_items),
         "threats": _threats(dataset, assets, tables, slot, hero_id),
-        "time_use": _time_use(dataset, tables, slot, ref, peer_ref),
-        "investment": _investment(dataset, tables, slot, match["duration_s"], ref),
+        "time_use": _time_use(tables, slot, ref, peer_ref),
+        "investment": _investment(tables, slot, match["duration_s"], ref),
         "damage_taken": _damage_taken(feats, my_items, assets, ref),
         "lobby": _lobby(tables, slot, team, me["laning_lane"], assets),
         "fights": _fights(tables, slot, team, assets, info),
@@ -196,11 +221,11 @@ def build_review(
 
 
 def _fights(tables: dict[str, pl.DataFrame], slot: int, team: int, assets: Assets, info: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """Team fights with what you were doing in each."""
     from .impact import CONVERT_WINDOW_S
 
     taken = [(o, t) for o, t in tables["objectives"].filter(pl.col("destroyed_s").is_not_null()).select("team", "destroyed_s").rows()]
     mid_boss = [(m.get("destroyed_time_s"), m.get("team_killed")) for m in (info or {}).get("mid_boss") or [] if m.get("destroyed_time_s")]
-    """Team fights with what you were doing in each."""
     if "fights" not in tables or tables["fights"].is_empty():
         return []
     hero_of = dict(tables["players"].select("player_slot", "hero_id").iter_rows())
@@ -226,6 +251,7 @@ def _fights(tables: dict[str, pl.DataFrame], slot: int, team: int, assets: Asset
             "lost": lost, "killed": killed,
             "result": "won" if f["winner"] == team else ("lost" if f["winner"] is not None else "even"),
             "first_death": assets.hero_name(hero_of[deaths[0][0]]) if deaths and deaths[0][0] in hero_of else None,
+            "first_death_ally": team_of.get(deaths[0][0]) == team if deaths else None,
             # the winning team took a structure or the mid-boss within the window after the fight
             "converted": None if f["winner"] is None else (
                 any(o != f["winner"] and f["end_s"] <= t <= f["end_s"] + CONVERT_WINDOW_S for o, t in taken)
@@ -271,7 +297,7 @@ def _lobby(tables: dict[str, pl.DataFrame], slot: int, team: int, lane: str | No
 
 
 def _style_summary(style: dict[str, Any], hs: Any, assets: Assets) -> dict[str, Any]:
-    name = lambda i: assets.items[i].name if i in assets.items else str(i)  # noqa: E731
+    name = lambda i: assets.items[i].name if i in assets.items else str(i)
     return {
         "name": style["name"],
         "share": style["share"],
@@ -316,7 +342,7 @@ def _deaths(tables: dict[str, pl.DataFrame], slot: int, team: int, assets: Asset
 
 
 def _item_review(tables, slot, my_items, style, hs, assets, duration) -> dict[str, Any]:
-    name = lambda i: assets.items[i].name if i in assets.items else str(i)  # noqa: E731
+    name = lambda i: assets.items[i].name if i in assets.items else str(i)
     if not style:
         return {"missing_core": [], "late_core": [], "unusual": []}
     core = [x for ph in style["core"].values() for x in ph]
@@ -343,9 +369,17 @@ def _counters(dataset, assets, players, hero_id, team, my_items) -> list[dict[st
     return out[:8]
 
 
-def _investment(dataset, tables, slot, duration, ref) -> dict[str, Any] | None:
+def _investment(tables, slot, duration, ref) -> dict[str, Any] | None:
     """Souls owned per item category over the game vs the 4,800 step, against top players on this hero/style."""
-    from .investment import CATEGORIES, INVEST_TABLE, KEY, MILESTONES, curve, near_misses, summary
+    from .investment import (
+        CATEGORIES,
+        INVEST_TABLE,
+        KEY,
+        MILESTONES,
+        curve,
+        near_misses,
+        summary,
+    )
 
     items = tables["items"]
     mine = summary(items.filter(pl.col("player_slot") == slot))
@@ -353,25 +387,22 @@ def _investment(dataset, tables, slot, duration, ref) -> dict[str, Any] | None:
         return None
     me = mine.row(0, named=True)
     pts = curve(items, slot, int(duration))
-    top = dataset.invest_reference(ref) if ref is not None and not ref.is_empty() else pl.DataFrame()
+    top = (ref or {}).get("inv") or {}
     cats = []
     for c in CATEGORIES:
-        col = top[f"inv_{c}_{KEY}_s"] if top.height >= 10 else None
+        t = top.get(c) or {}
         cats.append({
             "category": c, "points": pts[c],
             "reached": {m: me.get(f"inv_{c}_{m}_s") for m in MILESTONES},
             "at_1200": me.get(f"inv_{c}_at_1200"),
-            "top_reach": float(col.is_not_null().mean()) if col is not None else None,
-            "top_median_s": float(col.median()) if col is not None and col.drop_nulls().len() else None,
-            "top_at_1200": float(top[f"inv_{c}_at_1200"].median()) if top.height >= 10 else None,
+            "top_reach": t.get("reach"), "top_median_s": t.get("median_s"), "top_at_1200": t.get("at_1200"),
             "near_misses": near_misses(pts[c]),
         })
     return {"key": KEY, "table": INVEST_TABLE, "categories": cats, "first_4800_s": me.get("first_4800_s"),
-            "top_first_median_s": float(top["first_4800_s"].median()) if top.height >= 10 and top["first_4800_s"].drop_nulls().len() else None,
-            "top_games": top.height}
+            "top_first_median_s": top.get("first_median_s"), "top_games": top.get("games", 0)}
 
 
-def _time_use(dataset, tables, slot, ref, peer_ref) -> dict[str, Any] | None:
+def _time_use(tables, slot, ref, peer_ref) -> dict[str, Any] | None:
     """Share of each phase in each activity: you vs top players on this hero (and your level), averaged over games."""
     from .activity import ACTIVITIES, ACTIVITY_LABELS, PRODUCTIVE
     from .analysis import ACTIVITY_PHASES, activity_shares
@@ -380,8 +411,7 @@ def _time_use(dataset, tables, slot, ref, peer_ref) -> dict[str, Any] | None:
     if am is None or am.is_empty():
         return None
     mine = activity_shares(am.filter(pl.col("player_slot") == slot))
-    refs = {"top": dataset.activity_reference(ref) if ref is not None and not ref.is_empty() else pl.DataFrame(),
-            "level": dataset.activity_reference(peer_ref) if peer_ref is not None and not peer_ref.is_empty() else pl.DataFrame()}
+    refs = {"top": (ref or {}).get("act") or {}, "level": (peer_ref or {}).get("act") or {}}
     cols = list(ACTIVITIES) + ["grouped_share"]
     phases = []
     for name, lo, _ in ACTIVITY_PHASES:
@@ -389,9 +419,8 @@ def _time_use(dataset, tables, slot, ref, peer_ref) -> dict[str, Any] | None:
         if m.is_empty() or m["seconds"][0] < 120:
             continue
         row: dict[str, Any] = {"phase": name, "you": {c: m[c][0] for c in cols}}
-        for key, frame in refs.items():
-            f = frame.filter(pl.col("phase") == name) if not frame.is_empty() else frame
-            row[key] = {c: float(f[c].mean()) for c in cols} | {"games": f.height} if f.height >= 10 else None
+        for key, phases_ref in refs.items():
+            row[key] = dict(phases_ref[name]) if phases_ref.get(name) else None
         if row["top"]:
             diffs = [(a, row["you"][a] - row["top"][a]) for a in ACTIVITIES]
             row["biggest"] = [{"activity": a, "diff": d} for a, d in sorted(diffs, key=lambda x: -abs(x[1]))[:3] if abs(d) >= 0.03]
@@ -419,7 +448,7 @@ def _damage_taken(feats, my_items, assets, ref) -> dict[str, Any]:
     return {
         "bullet_share": bullet,
         "spirit_share": None if bullet is None else 1 - bullet,
-        "ref_bullet_share_median": float(ref["bullet_share_taken"].drop_nulls().median()) if "bullet_share_taken" in ref.columns and ref.height else None,
+        "ref_bullet_share_median": (ref or {}).get("bullet_med"),
         "bullet_resist_items": bullet_items,
         "spirit_resist_items": spirit_items,
         "killed_by_bullet_share": feats.get("bullet_share_lethal"),
@@ -457,8 +486,46 @@ def _economy_median(frame: pl.DataFrame) -> dict[str, float] | None:
     return out
 
 
-def economy(feats: dict[str, Any], ref: pl.DataFrame, peer_ref: pl.DataFrame | None, tier_ref: pl.DataFrame | None) -> dict[str, Any] | None:
+def economy(feats: dict[str, Any], ref: dict | None, peer_ref: dict | None, tier_ref: dict | None) -> dict[str, Any] | None:
     you = _economy_row(feats)
     if you is None:
         return None
-    return {"you": you, "top": _economy_median(ref), "level": _economy_median(peer_ref), "tier": _economy_median(tier_ref)}
+    return {"you": you, "top": (ref or {}).get("eco"), "level": (peer_ref or {}).get("eco"), "tier": (tier_ref or {}).get("eco")}
+
+
+# ---------------------------------------------------------------- reference summaries
+def summarize_reference(dataset: Dataset, frame: pl.DataFrame, label: str) -> dict[str, Any] | None:
+    """Everything a review reads from a benchmark group, without its rows: each measure's distribution
+    (sketch.py), where the souls at 10:00 came from, investment timings, time use and damage mix.
+    None for an empty group."""
+    from .activity import ACTIVITIES
+    from .analysis import ACTIVITY_PHASES
+    from .investment import CATEGORIES, KEY
+
+    if frame is None or frame.is_empty():
+        return None
+    f = _with_derived(frame)
+    out: dict[str, Any] = {"n": f.height, "label": label,
+                           "m": {m.key: sketch.make(f[m.key]) for m in METRICS if m.key in f.columns}}
+    out["eco"] = _economy_median(f)
+    out["bullet_med"] = (float(f["bullet_share_taken"].drop_nulls().median())
+                         if "bullet_share_taken" in f.columns and f["bullet_share_taken"].drop_nulls().len() else None)
+    inv = dataset.invest_reference(frame)
+    if inv.height >= 10:
+        cats = {}
+        for c in CATEGORIES:
+            col = inv[f"inv_{c}_{KEY}_s"]
+            cats[c] = {"reach": float(col.is_not_null().mean()),
+                       "median_s": float(col.median()) if col.drop_nulls().len() else None,
+                       "at_1200": float(inv[f"inv_{c}_at_1200"].median())}
+        first = inv["first_4800_s"]
+        out["inv"] = {**cats, "first_median_s": float(first.median()) if first.drop_nulls().len() else None, "games": inv.height}
+    else:
+        out["inv"] = None
+    act = dataset.activity_reference(frame)
+    cols = list(ACTIVITIES) + ["grouped_share"]
+    out["act"] = {}
+    for name, _, _ in ACTIVITY_PHASES:
+        p = act.filter(pl.col("phase") == name) if not act.is_empty() else act
+        out["act"][name] = ({c: float(p[c].mean()) for c in cols} | {"games": p.height}) if p.height >= 10 else None
+    return out

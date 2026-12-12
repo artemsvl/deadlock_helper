@@ -134,3 +134,48 @@ def test_early_economy_interpolates_between_snapshots():
     assert abs(e["eco_orb_share"] - 1000 / 3000) < 1e-9
     assert abs(e["eco_missed_troopers"] - (66.6667 - 49.6667)) < 1e-3
     assert early_economy(snaps, 600, 500)["eco_lasthits"] is None  # game ended before 10:00
+
+
+def test_shot_measures_split_hits_by_target(tables):
+    from deadlock_helper.features import SHOT_COLUMNS
+
+    f = tables["player_features"]
+    last = tables["stats"].sort("time_s").group_by("player_slot").last()
+    j = f.join(last.select("player_slot", "shots_hit", "shots_missed", "hero_bullets_hit"), on="player_slot")
+    minutes = j["duration_s"].cast(pl.Float64) / 60
+    assert np.allclose((j["hero_hits_per_min"] + j["other_hits_per_min"]).to_numpy(), (j["shots_hit"] / minutes).to_numpy())
+    assert np.allclose(j["misses_per_min"].to_numpy(), (j["shots_missed"] / minutes).to_numpy())
+    assert (f.select(SHOT_COLUMNS).min_horizontal() >= 0).all()
+
+
+def test_add_shot_columns_matches_fresh_features(tables, tmp_path):
+    """Tables built before the shot measures get the same values the extractor now computes."""
+    from deadlock_helper.build import add_shot_columns
+    from deadlock_helper.config import Paths
+    from deadlock_helper.features import SHOT_COLUMNS
+
+    paths = Paths(tmp_path)
+    for name in ("player_features", "stats"):
+        paths.table_dir(name).mkdir(parents=True)
+    old = tables["player_features"].drop(SHOT_COLUMNS)
+    old.write_parquet(paths.table_dir("player_features") / "part-1.parquet")
+    tables["stats"].write_parquet(paths.table_dir("stats") / "part-1.parquet")
+
+    assert add_shot_columns(paths) == 1
+    migrated = pl.read_parquet(paths.table_dir("player_features") / "part-1.parquet")
+    assert migrated.columns == list(FEATURE_SCHEMA)
+    fresh = tables["player_features"].sort("player_slot").select(SHOT_COLUMNS)
+    assert np.allclose(migrated.sort("player_slot").select(SHOT_COLUMNS).to_numpy(), fresh.to_numpy())
+    assert add_shot_columns(paths) == 0  # already done
+
+
+def test_hero_stacks_keep_only_the_heros_own_ability():
+    from deadlock_helper.features import hero_stacks_table
+
+    info = {"players": [
+        {"player_slot": 1, "hero_id": 3, "ability_stats": [{"ability_id": 999, "ability_value": 16}, {"ability_id": 775, "ability_value": 140}]},
+        {"player_slot": 2, "hero_id": 14, "ability_stats": [{"ability_id": 999, "ability_value": 16}]},  # an item's stacks only
+        {"player_slot": 3, "hero_id": 3},
+    ]}
+    t = hero_stacks_table(5, info, {3: [775, 776, 777, 778], 14: [1, 2, 3, 4]})
+    assert t.to_dicts() == [{"match_id": 5, "player_slot": 1, "stack_ability_id": 775, "ability_stacks": 140.0}]

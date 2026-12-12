@@ -10,12 +10,12 @@ import math
 from pathlib import Path
 from typing import Any
 
-import numpy as np
 import polars as pl
 
 from .build import scan
-from .stats import wilson
 from .config import Paths
+from .planner import PLAN_PRIOR_GAMES
+from .stats import wilson
 
 # Display zones, in stacking order (bottom to top).
 DISPLAY_ZONES = {
@@ -32,11 +32,9 @@ MAX_CURVE_MINUTE = 45
 REFERENCE_MIN_LB = 4  # benchmark matches: at least this many leaderboard players
 MIN_REFERENCE_GAMES = 40
 MIN_PEER_GAMES = 30
-PLAN_PRIOR_GAMES = 20  # per-enemy win rates are shrunk toward the style's overall rate with this weight
 FARM_CORE, FARM_SUPPORT = 0.45, 0.20  # share of games as one of the team's two richest players
 LANE_MID, LANE_SIDE = 0.40, 0.27  # share of games laning in the middle lane (a third would be no preference)
 BUILD_TIMELINE_MIN_GAMES = 12  # a build gets purchase timelines once this many of its games are in the data
-PLAN_PRIOR_STYLE = 60  # a style's / build's overall win rate is shrunk toward the hero's with this weight
 
 
 ACTIVITY_PHASES = (("0_10", 0, 10), ("10_20", 10, 20), ("20_plus", 20, 10_000))
@@ -102,7 +100,7 @@ class Dataset:
             return ()
         # tables backfilled later (build.BACKFILL) change the data without new match parts
         extra = tuple(f"{t}:{len(list(self.paths.table_dir(t).glob('part-*.parquet')))}"
-                      for t in ("sources", "activity_minutes", "player_extra") if self.paths.table_dir(t).exists())
+                      for t in ("sources", "activity_minutes", "player_extra", "hero_stacks") if self.paths.table_dir(t).exists())
         return tuple(sorted(p.name for p in d.glob("part-*.parquet"))) + extra
 
     def refresh(self) -> None:
@@ -112,6 +110,7 @@ class Dataset:
             return
         self._version = version
         self._styles = {}
+        self._summaries: dict[tuple, Any] = {}
         self._counterplay = None
         self._invest = None
         self._top_players: dict[int, dict[str, Any]] = {}
@@ -124,6 +123,7 @@ class Dataset:
             self.activity_minutes = pl.DataFrame()
             self.features = pl.DataFrame()
             self.peer_features = pl.DataFrame()
+            self.peer_owner = None
             self._tier_cache = {}
             self._level_cache = {}
             return
@@ -166,7 +166,11 @@ class Dataset:
         pe = p.table_dir("player_extra")
         if not self.features.is_empty() and pe.exists() and any(pe.glob("*.parquet")):
             self.features = self.features.join(scan(p, "player_extra").collect(), on=["match_id", "player_slot"], how="left")
+        self.features = self._with_stacks(self.features)
         self.peer_features = self._load_peer_features()
+        from .peers import load_peers
+
+        self.peer_owner = (load_peers(self.paths) or {}).get("account_id")
         self._tier_cache = {}
         self._level_cache = {}
 
@@ -296,8 +300,8 @@ class Dataset:
         if t.is_empty():
             self._traits = out
             return out
-        q = lambda c: float(t[c].quantile(0.75))  # noqa: E731
-        z = lambda c: (pl.col(c) - pl.col(c).mean()) / pl.col(c).std()  # noqa: E731
+        q = lambda c: float(t[c].quantile(0.75))
+        z = lambda c: (pl.col(c) - pl.col(c).mean()) / pl.col(c).std()
         t = t.with_columns(front=z("taken") + z("vit"))
         cut = {"cc": q("cc_dealt_per10"), "heal": q("heal_per_min"), "jungle": q("jungle"), "front": q("front")}
         for r in t.iter_rows(named=True):
@@ -379,10 +383,25 @@ class Dataset:
         return [{"minute": r["minute"], "activity": c[2:], "share": r[c], "n": r["n"]} for r in agg.to_dicts() for c in cols]
 
     def activity_reference(self, frame: pl.DataFrame) -> pl.DataFrame:
-        """activity_shares() for the player-games in `frame` (match_id, player_slot)."""
-        if self.activity_minutes.is_empty() or frame.is_empty():
+        """activity_shares() for the player-games in `frame` (match_id, player_slot).
+
+        Only benchmark matches are kept in memory; others (the "your level" peer games) are read from disk once."""
+        if frame.is_empty():
             return pl.DataFrame()
-        am = self.activity_minutes.join(frame.select("match_id", "player_slot").unique(), on=["match_id", "player_slot"])
+        keys = frame.select("match_id", "player_slot").unique()
+        am = self.activity_minutes.join(keys, on=["match_id", "player_slot"]) if not self.activity_minutes.is_empty() else pl.DataFrame()
+        have = set(am["match_id"].unique().to_list()) if am.height else set()
+        missing = sorted(set(keys["match_id"].unique().to_list()) - have)
+        am_dir = self.paths.table_dir("activity_minutes")
+        if missing and am_dir.exists() and any(am_dir.glob("*.parquet")):
+            cache_key = hash(tuple(missing))
+            cache = self.__dict__.setdefault("_activity_extra", {})
+            if cache_key not in cache:
+                cache.clear()  # one peer set at a time
+                cache[cache_key] = (scan(self.paths, "activity_minutes")
+                                    .filter(pl.col("match_id").is_in(missing) & (pl.col("minute") < MAX_CURVE_MINUTE)).collect())
+            extra = cache[cache_key].join(keys, on=["match_id", "player_slot"])
+            am = pl.concat([am, extra], how="vertical_relaxed") if am.height else extra
         return activity_shares(am) if am.height else pl.DataFrame()
 
     def _items(self, hp: pl.DataFrame) -> list[dict[str, Any]]:
@@ -552,19 +571,42 @@ class Dataset:
                     return narrowed.drop("style"), f"{label} playing this style"
         return ref, label
 
+    # ------------------------------------------------------------------ reference summaries (review.summarize_reference)
+    def _summary(self, key: tuple, make: Any) -> dict[str, Any] | None:
+        if key not in self._summaries:
+            from .review import summarize_reference
+
+            frame, label = make()
+            self._summaries[key] = summarize_reference(self, frame, label)
+        return self._summaries[key]
+
+    def reference_summary(self, hero_id: int, style_index: int | None = None) -> dict[str, Any]:
+        """The review benchmark for a hero (and style), summarized: see reference()."""
+        return self._summary(("ref", hero_id, style_index), lambda: self.reference(hero_id, style_index)) or {
+            "n": 0, "label": "", "m": {}}
+
+    def tier_summary(self, hero_id: int, tier: int) -> dict[str, Any] | None:
+        return self._summary(("tier", hero_id, tier), lambda: self.tier_reference(hero_id, tier))
+
+    def peer_summary(self, hero_id: int) -> dict[str, Any] | None:
+        return self._summary(("peer", hero_id), lambda: self.peer_reference(hero_id))
+
+    def level_summary(self, account_id: int, hero_id: int) -> dict[str, Any] | None:
+        """"Your level", summarized: see level_reference()."""
+        if account_id == self.peer_owner and not self.peer_features.is_empty():
+            return self.peer_summary(hero_id)
+        level = self.level_tier(account_id)
+        tier = next((t for t in (level, level - 1) if t in self.tiers_with_data()), None) if level is not None else None
+        if tier is None:
+            return None
+        s = self.tier_summary(hero_id, tier)
+        if not s:
+            return None
+        who = "players at your rank" if tier == level else "players one rank below yours"
+        return {**s, "label": f"{who} {s['label']}"}
+
     def local_player_matches(self, account_id: int) -> list[dict[str, Any]]:
-        """Built matches (any, not just benchmark ones) that this account played."""
-        if self.matches.is_empty():
-            return []
-        rows = (
-            scan(self.paths, "players")
-            .filter(pl.col("account_id") == account_id)
-            .select("match_id", "hero_id", "won", "kills", "deaths", "assists", "net_worth")
-            .collect()
-            .join(self.matches.select("match_id", "start_time", "duration_s", "game_mode"), on="match_id")
-            .with_columns(start_time=pl.col("start_time").dt.epoch("s"))
-        )
-        return rows.to_dicts()
+        return local_player_matches(self.paths, account_id)
 
     # ------------------------------------------------------------------ published builds
     def _hero_features_with_style(self, hero_id: int) -> pl.DataFrame:
@@ -599,7 +641,7 @@ class Dataset:
                 "style_share": styles.row(0)[1] / g.height if styles.height else None,
                 "items": [i for c in b.categories for i in c.items][:12],
             })
-        out.sort(key=lambda r: -r["games"])
+        out.sort(key=lambda r: (-r["games"], r["build_id"]))  # fixed order for ties
         return out
 
     def build_detail(self, build_id: int) -> dict[str, Any] | None:
@@ -644,7 +686,7 @@ class Dataset:
             timeline = {"games": users.height, "build": sorted(in_build, key=lambda x: x["median_min"]),
                         "extra": sorted(extra, key=lambda x: x["median_min"])}
         assets = self.assets
-        ability_name = lambda a: assets.items[a].name if assets and a in assets.items else None  # noqa: E731
+        ability_name = lambda a: assets.items[a].name if assets and a in assets.items else None
         styles = users["style"].drop_nulls().value_counts(sort=True).to_dicts() if users.height else []
         examples = (
             users.sort(["won", "top"], descending=True).head(6).select("match_id", "player_slot", "won", "left_lane_s").to_dicts()
@@ -735,7 +777,7 @@ class Dataset:
             return {"players": [], "hero_win_rate": hero_wr}
         by_rank = per.sort("rank").head(n)
         by_score = per.sort("score", descending=True).head(n)
-        chosen = pl.concat([by_rank, by_score]).unique("account_id", keep="first")
+        chosen = pl.concat([by_rank, by_score]).unique("account_id", keep="first", maintain_order=True)
         # hero norms
         norms = {k: (f[k].drop_nulls().median(), f[k].drop_nulls().quantile(0.75) - f[k].drop_nulls().quantile(0.25))
                  for k, _, _ in self.PLAYER_TRAITS if k in f.columns and f[k].drop_nulls().len() >= 30}
@@ -793,7 +835,22 @@ class Dataset:
             .select("match_id", "player_slot")
             .collect()
         )
-        return scan(self.paths, "player_features").filter(pl.col("match_id").is_in(ids)).collect().join(players, on=["match_id", "player_slot"])
+        return self._with_stacks(scan(self.paths, "player_features").filter(pl.col("match_id").is_in(ids)).collect().join(players, on=["match_id", "player_slot"]))
+
+    def _with_stacks(self, frame: pl.DataFrame) -> pl.DataFrame:
+        """Join the per-player tables built after player_features (player_extra, hero_stacks) onto rows of
+        it, so every benchmark group (top players, your level, a rank tier) has the same measures."""
+        keys = ["match_id", "player_slot"]
+        for table, cols in (("player_extra", None), ("hero_stacks", ["ability_stacks"])):
+            d = self.paths.table_dir(table)
+            if frame.is_empty() or not d.exists() or not any(d.glob("*.parquet")):
+                continue
+            lf = scan(self.paths, table)
+            names = [c for c in (cols or lf.collect_schema().names()) if c not in keys]
+            if not names or set(names) <= set(frame.columns):
+                continue
+            frame = frame.join(lf.select(*keys, *names).collect(), on=keys, how="left")
+        return frame
 
     def peer_reference(self, hero_id: int) -> tuple[pl.DataFrame, str]:
         pf = self.peer_features
@@ -811,88 +868,33 @@ class Dataset:
             pl.col("enemy").is_in(enemies))
         return feats.join(enemy_rows, on="match_id").filter(pl.col("team") != pl.col("enemy_team"))
 
-    def plan(self, hero_id: int, enemies: list[int], prior_games: float = PLAN_PRIOR_GAMES) -> dict[str, Any]:
-        """What does well for `hero_id` against these enemy heroes (descriptive, shrunk toward baselines)."""
-        feats = self._hero_features_with_style(hero_id)
-        if feats.is_empty():
-            return {"hero_id": hero_id, "games": 0}
-        hero_wr = float(feats["won"].mean())
-        vs = self._vs_enemies(feats, enemies) if enemies else feats.head(0).with_columns(enemy=pl.lit(0))
-        # hero baseline against each enemy
-        base = {e: (float(g["won"].mean()), g.height) for (e,), g in vs.group_by("enemy")} if vs.height else {}
+    def plan_stats(self, hero_id: int) -> dict[str, Any]:
+        """Win counts per style, build and enemy hero (planner.plan_stats), cached per data version."""
+        from .planner import plan_stats
 
-        def shrunk(wins: float, games: int, prior: float, weight: float) -> float:
-            return (wins + prior * weight) / (games + weight)
+        key = ("plan", hero_id)
+        if key not in self._summaries:
+            feats = self._hero_features_with_style(hero_id)
+            enemies = [] if self.players.is_empty() else self.players["hero_id"].unique().to_list()
+            vs = self._vs_enemies(feats, enemies) if enemies and not feats.is_empty() else None
+            self._summaries[key] = plan_stats(feats, vs)
+        return self._summaries[key]
 
-        def edge(group_col: str, min_games: int) -> list[dict[str, Any]]:
-            """Two-level shrinkage: a style's (or build's) overall win rate is pulled toward the hero's,
-            then its rate against each enemy is pulled toward the hero's rate against that enemy plus the
-            style's overall difference. Small groups therefore can't top the list on noise."""
-            rows = []
-            overall = feats.group_by(group_col).agg(games=pl.len(), wins=pl.col("won").sum()).filter(pl.col("games") >= min_games)
-            for r in overall.iter_rows(named=True):
-                key = r[group_col]
-                if key is None:
-                    continue
-                group_edge = shrunk(r["wins"], r["games"], hero_wr, PLAN_PRIOR_STYLE) - hero_wr
-                per_enemy = []
-                for e in enemies:
-                    g = vs.filter((pl.col(group_col) == key) & (pl.col("enemy") == e))
-                    base_wr = base.get(e, (hero_wr, 0))[0]
-                    est = shrunk(float(g["won"].sum()), g.height, base_wr + group_edge, prior_games)
-                    per_enemy.append({"enemy": e, "games": g.height, "win_rate": est, "edge": est - base_wr})
-                rows.append({group_col: key, "games": r["games"], "win_rate": r["wins"] / r["games"], "win_rate_ci": wilson(r["wins"], r["games"]),
-                             "edge": float(np.mean([p["edge"] for p in per_enemy])) if per_enemy else group_edge,
-                             "vs": per_enemy})
-            # rank by edge; within 2 points of each other, the more-played group first
-            rows.sort(key=lambda x: (-round(x["edge"] / 0.02), -x["games"]))
-            return rows
+    def plan(self, hero_id: int, enemies: list[int]) -> dict[str, Any]:
+        """What does well for `hero_id` against these enemy heroes (planner.plan_from_stats)."""
+        from .planner import plan_from_stats
 
-        styles = edge("style", 30)
         hs = self.styles(hero_id)
-        by_name = {s["name"]: s for s in (hs.styles if hs else [])}
-        for s in styles:
-            d = by_name.get(s["style"], {})
-            s.update(plan=d.get("plan"), core=d.get("core"), signature=d.get("signature"), ability_focus=d.get("ability_focus"),
-                     builds=d.get("builds"), index=d.get("index"))
-        builds_all = self.builds()
-        builds = [b | {"name": builds_all[int(b["hero_build_id"])].name} for b in edge("hero_build_id", 8)
-                  if int(b["hero_build_id"]) in builds_all][:5]
-
-        counters: dict[int, dict[str, Any]] = {}
-        for e in enemies:
-            for r in self.counters(hero_id, "hero", e, top_only=False)["items"]:
-                if r["diff"] >= 0.06 and r["z"] >= 2.5 and r["rate_with"] >= 0.2:
-                    c = counters.setdefault(r["item_id"], {"item_id": r["item_id"], "against": [], "best_diff": 0.0, "rate_with": 0.0})
-                    c["against"].append({"enemy": e, "diff": r["diff"], "rate_with": r["rate_with"], "rate_without": r["rate_without"]})
-                    if r["diff"] > c["best_diff"]:
-                        c.update(best_diff=r["diff"], rate_with=r["rate_with"])
-        counter_list = sorted(counters.values(), key=lambda c: -(c["best_diff"] + 0.03 * len(c["against"])))[:8]
-        lane_info = self.lane_matchups(hero_id, min_games=1)
-        lanes = {m["enemy"]: {"lane_games": m["games"], "lane_won": m["lane_won"], "lane_won_adj": m["lane_won_adj"], "lane_diff": m["lane_diff"]}
-                 for m in lane_info["matchups"] if m["enemy"] in enemies}
-        return {
-            "hero_id": hero_id, "games": feats.height, "win_rate": hero_wr, "enemies": enemies,
-            "vs_enemy": [{"enemy": e, "win_rate": wr, "games": n, **lanes.get(e, {})} for e, (wr, n) in base.items()],
-            "lane_overall": lane_info.get("overall"),
-            "styles": styles, "builds": builds, "counters": counter_list,
-            "threats": cp.lineup_threats(hero_id, enemies) if enemies and (cp := self.counterplay()) else [],
-        }
+        cp = self.counterplay() if enemies else None
+        return plan_from_stats(
+            hero_id, self.plan_stats(hero_id), enemies, hs.styles if hs else [],
+            {b: v.name for b, v in self.builds().items()},
+            lambda e: self.counters(hero_id, "hero", e, top_only=False)["items"],
+            self.lane_matchups(hero_id, min_games=1),
+            lambda: cp.lineup_threats(hero_id, enemies) if cp else [])
 
     def player_typical(self, account_id: int, hero_id: int) -> dict[str, Any]:
-        """Medians of the game-plan metrics over this account's built games on `hero_id`."""
-        from .playstyles import PLAN_METRICS
-
-        mine = scan(self.paths, "players").filter((pl.col("account_id") == account_id) & (pl.col("hero_id") == hero_id)).select(
-            "match_id", "player_slot").collect()
-        if mine.is_empty():
-            return {"games": 0}
-        feats = scan(self.paths, "player_features").join(mine.lazy(), on=["match_id", "player_slot"]).collect()
-        out: dict[str, Any] = {"games": feats.height}
-        for k in PLAN_METRICS:
-            if k in feats.columns and feats[k].drop_nulls().len():
-                out[k] = float(feats[k].drop_nulls().median())
-        return out
+        return player_typical(self.paths, account_id, hero_id)
 
     # ------------------------------------------------------------------ lane matchups
     def _lane_rows(self, hero_id: int, top_only: bool = False) -> pl.DataFrame:
@@ -1000,7 +1002,7 @@ class Dataset:
         if rows.height < min_games:
             return pl.DataFrame(), ""
         feats = scan(self.paths, "player_features").join(rows.lazy().select("match_id", "player_slot"), on=["match_id", "player_slot"]).collect()
-        return feats, scope
+        return self._with_stacks(feats), scope
 
     def level_tier(self, account_id: int) -> int | None:
         """Estimated rank tier of an account: the typical rank of the players it gets matched with."""
@@ -1008,5 +1010,68 @@ class Dataset:
             from .ladder import estimate_level
 
             lv = estimate_level(self.paths, account_id)
-            self._level_cache[account_id] = lv["tier"] if lv else None
+            if lv is None:
+                return None  # not cached: games built on demand later can give an estimate
+            self._level_cache[account_id] = lv["tier"]
         return self._level_cache[account_id]
+
+    def level_reference(self, account_id: int, hero_id: int) -> tuple[pl.DataFrame, str]:
+        """"Your level" games for this account: the peer matches when they're this account's
+        (`deadlock-helper peers`), else players at the account's estimated rank tier."""
+        if account_id == self.peer_owner and not self.peer_features.is_empty():
+            return self.peer_reference(hero_id)
+        level = self.level_tier(account_id)
+        # your tier, or the one below when yours has no games; never a higher one ("one tier up" covers that)
+        tier = next((t for t in (level, level - 1) if t in self.tiers_with_data()), None) if level is not None else None
+        if tier is None:
+            return pl.DataFrame(), ""
+        ref, scope = self.tier_reference(hero_id, tier)
+        who = "players at your rank" if tier == level else "players one rank below yours"
+        return (ref, f"{who} {scope}") if not ref.is_empty() else (ref, "")
+
+    def tiers_with_data(self) -> list[int]:
+        """Rank tiers with enough ranked games in the benchmark window (any hero)."""
+        return [t for t in range(1, 12) if not self.tier_reference(-1, t)[0].is_empty()]
+
+    def tier_up(self, level: int) -> int | None:
+        """The lowest tier above `level` that has data: "one tier up" when your next tier has no games."""
+        return next((t for t in self.tiers_with_data() if t > level), None)
+
+
+def local_player_matches(paths: Paths, account_id: int) -> list[dict[str, Any]]:
+    """Built matches (any, not just benchmark ones, and games built on demand) that this account played."""
+    from .userdata import scan_mine
+
+    players, matches = scan_mine(paths, "players"), scan_mine(paths, "matches")
+    if players is None or matches is None:
+        return []
+    rows = (
+        players.filter(pl.col("account_id") == account_id)
+        .select("match_id", "hero_id", "won", "kills", "deaths", "assists", "net_worth")
+        .join(matches.select("match_id", "start_time", "duration_s", "game_mode"), on="match_id")
+        .unique("match_id")
+        .collect()
+        .with_columns(start_time=pl.col("start_time").dt.epoch("s"))
+    )
+    return rows.to_dicts()
+
+
+def player_typical(paths: Paths, account_id: int, hero_id: int) -> dict[str, Any]:
+    """Medians of the game-plan metrics over this account's built games on `hero_id` (benchmark tables
+    and games built on demand)."""
+    from .playstyles import PLAN_METRICS
+    from .userdata import scan_mine
+
+    players, features = scan_mine(paths, "players"), scan_mine(paths, "player_features")
+    if players is None or features is None:
+        return {"games": 0}
+    mine = players.filter((pl.col("account_id") == account_id) & (pl.col("hero_id") == hero_id)).select(
+        "match_id", "player_slot").unique().collect()
+    if mine.is_empty():
+        return {"games": 0}
+    feats = features.join(mine.lazy(), on=["match_id", "player_slot"]).collect()
+    out: dict[str, Any] = {"games": feats.height}
+    for k in PLAN_METRICS:
+        if k in feats.columns and feats[k].drop_nulls().len():
+            out[k] = float(feats[k].drop_nulls().median())
+    return out

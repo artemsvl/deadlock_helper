@@ -1,7 +1,7 @@
 // Pre-game plan: pick your hero and the enemy team (during hero select or the loading screen)
 // and get the playstyle, builds, counter-items and numbers that worked against that lineup,
 // plus reminders from your own games.
-import { api, clock, fmtValue, getMeta, h, heroBanner, heroName, itemIcon, pct, rateRange, shopCard, souls } from "../ui.js";
+import { api, clock, fmtValue, getMe, getMeta, h, heroBanner, heroName, itemIcon, pct, rateRange, shopCard, souls } from "../ui.js";
 import { threatList } from "./counterplay.js";
 
 const MAX_ENEMIES = 6;
@@ -19,7 +19,7 @@ const TARGETS = [
 ];
 
 export async function renderPlan(view, params) {
-  const [meta, me, heroTable] = await Promise.all([getMeta(), api("/api/me"), api("/api/heroes")]);
+  const [meta, me, heroTable] = await Promise.all([getMeta(), getMe(), api("/api/heroes")]);
   // only heroes that are actually played (the asset list also has unreleased ones)
   const playable = heroTable.filter((r) => r.games >= 20).map((r) => r.hero_id);
   let hero = params.get("hero") ? Number(params.get("hero")) : null;
@@ -63,6 +63,7 @@ export async function renderPlan(view, params) {
 
   results.append(h("p", { class: "loading" }, "Looking up games against this lineup…"));
   const q = new URLSearchParams({ hero, vs: enemies.join(",") });
+  if (me.account_id != null) q.set("account", me.account_id);
   const [plan, patterns] = await Promise.all([
     api(`/api/plan?${q}`),
     me.account_id != null ? api(`/api/players/${me.account_id}/patterns?hero_id=${hero}&limit=15`).catch(() => null) : null,
@@ -150,7 +151,7 @@ function heroSelect(meta, playable, hero, enemies, lane, go) {
 }
 
 // ------------------------------------------------------------------ results
-const edgeText = (e) => `${e >= 0 ? "+" : "−"}${Math.abs(Math.round(e * 100))} pts`;
+const edgeText = (e) => (Math.round(e * 100) === 0 ? "±0 pts" : `${e > 0 ? "+" : "−"}${Math.abs(Math.round(e * 100))} pts`);
 const edgeClass = (e) => (e >= 0.02 ? "up" : e <= -0.02 ? "down" : "flat");
 
 function planView(meta, plan, patterns, enemies, lane = [], styleParam = null) {
@@ -164,7 +165,7 @@ function planView(meta, plan, patterns, enemies, lane = [], styleParam = null) {
 
   // Against this team: hero win rate vs each enemy
   if (enemies.length) {
-    out.push(h("section", { class: "window" },
+    out.push(h("section", { class: "window wide" },
       h("header", { class: "window-title" }, h("h2", {}, "Against this team"),
         h("small", {}, `${heroName(meta, plan.hero_id)} wins ${pct(plan.win_rate)} of all its games here`)),
       h("div", { class: "window-body vs-row" }, enemies.map((e) => {
@@ -183,6 +184,7 @@ function planView(meta, plan, patterns, enemies, lane = [], styleParam = null) {
   // Playstyle: every style is selectable; the one ranked first against this lineup is marked
   const styleDetail = h("div", { class: "style-detail" });
   const numbers = h("div", {});
+  const builds = h("div", {});
   const list = h("div", { class: "style-choices", role: "radiogroup", "aria-label": "Playstyle" });
   const select = (st) => {
     chosen = st;
@@ -210,6 +212,7 @@ function planView(meta, plan, patterns, enemies, lane = [], styleParam = null) {
         chosen.ability_focus?.name ? `. Most ability points into ${chosen.ability_focus.name}.` : "."),
       phase("Early", core.early), phase("Mid", core.mid), phase("Late", core.late));
     numbers.replaceChildren(...(chosen.plan ? [numbersWindow(chosen, plan)] : []));
+    builds.replaceChildren(...buildsWindow(meta, chosen, plan, enemies));
   };
   drawStyle();
   if (best) {
@@ -219,19 +222,9 @@ function planView(meta, plan, patterns, enemies, lane = [], styleParam = null) {
       h("div", { class: "window-body style-pick" }, list, styleDetail)));
   }
 
-  // Builds
-  if (plan.builds.length) {
-    out.push(h("section", { class: "window" },
-      h("header", { class: "window-title" }, h("h2", {}, "In-game builds"), h("small", {}, "Published builds players of this hero picked")),
-      h("ul", { class: "window-body build-list" }, plan.builds.map((b) =>
-        h("li", {}, h("a", { href: `#/builds/${b.hero_build_id}` }, b.name), h("span", { class: "muted small" }, ` ID ${b.hero_build_id} `),
-          h("span", { class: "muted small" }, `${b.games} games, ${pct(b.win_rate)} won `, rateRange(b.win_rate_ci, b.games)),
-          enemies.length ? h("span", { class: `edge ${edgeClass(b.edge)}` }, edgeText(b.edge)) : null)))));
-  }
-
   // Threats this lineup brings
   if (enemies.length && plan.threats?.length) {
-    out.push(h("section", { class: "window" },
+    out.push(h("section", { class: "window wide" },
       h("header", { class: "window-title" }, h("h2", {}, "What they bring"),
         h("small", {}, "From what these heroes usually do in top players' games")),
       h("div", { class: "window-body" }, threatList(meta, plan.threats, "plan"),
@@ -240,10 +233,16 @@ function planView(meta, plan, patterns, enemies, lane = [], styleParam = null) {
           h("a", { href: "#/counters" }, "buy-vs-buy"), " page for what to answer each item with."))));
   }
 
+  // Builds follow the chosen style
+  out.push(builds);
+
+  // Game-plan numbers follow the chosen style
+  out.push(numbers);
+
   // Counter-items
   const skipped = new Map((patterns?.skipped_items ?? []).map((s) => [s.item_id, s]));
   if (enemies.length) {
-    out.push(h("section", { class: "window" },
+    out.push(h("section", { class: "window wide" },
       h("header", { class: "window-title" }, h("h2", {}, "Buy against them"),
         h("small", {}, "Bought more often when these heroes are on the other team")),
       h("div", { class: "window-body" },
@@ -258,9 +257,6 @@ function planView(meta, plan, patterns, enemies, lane = [], styleParam = null) {
           });
         })) : h("p", { class: "muted small" }, "No item stands out against these heroes."))));
   }
-
-  // Game-plan numbers follow the chosen style
-  out.push(numbers);
 
   // Reminders from your games
   const reminders = [];
@@ -284,6 +280,21 @@ function planView(meta, plan, patterns, enemies, lane = [], styleParam = null) {
   return out;
 }
 
+
+// Published builds among the chosen style's games; the hero-wide list when the style has none
+function buildsWindow(meta, st, plan, enemies) {
+  const own = st.builds?.length > 0;
+  const list = own ? st.builds : plan.builds;
+  if (!list.length) return [];
+  const ranked = enemies.length ? "ranked by results against these heroes" : "ranked by win rate, then games";
+  return [h("section", { class: "window" },
+    h("header", { class: "window-title" }, h("h2", {}, "In-game builds"),
+      h("small", {}, own ? `Published builds in ${st.style} games, ${ranked}` : `No build has enough ${st.style} games; all builds on this hero, ${ranked}`)),
+    h("ul", { class: "window-body build-list" }, list.map((b) =>
+      h("li", {}, h("a", { href: `#/builds/${b.hero_build_id}` }, b.name),
+        h("span", { class: "muted small" }, ` ${b.games} games (${pct(b.share)} of ${own ? "this style" : "this hero"}), ${pct(b.win_rate)} won `, rateRange(b.win_rate_ci, b.games)),
+        h("span", { class: `edge ${edgeClass(b.edge)}`, "data-tip": `Compared with ${own ? "the style's" : "the hero's"} ${enemies.length ? "rate against these heroes" : "win rate"}, after pulling small samples toward it` }, edgeText(b.edge))))))];
+}
 
 function numbersWindow(st, plan) {
   const you = plan.you ?? { games: 0 };

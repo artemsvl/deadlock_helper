@@ -26,7 +26,8 @@ FAMILY = {
     "teamfight_presence": "fights", "teamfight_first_deaths": "fights", "teamfights_won": "fights",
     "first_3200_s": "items", "first_6400_s": "items", "unspent_at_death": "items",
     "hero_damage_per_min": "fighting", "kill_participation": "fighting",
-    "accuracy": "aim", "headshot_rate": "aim",
+    "hero_hits_per_min": "aim", "misses_per_min": "aim", "headshot_rate": "aim", "accuracy": "aim",
+    "other_hits_per_min": "souls",
 }
 MIN_GAMES = 3
 RECURRING_SHARE = 0.5  # flagged in at least half of the games
@@ -61,13 +62,16 @@ def summarize(reviews: list[dict[str, Any]]) -> dict[str, Any]:
     out["won"] = sum(bool(r["match"]["won"]) for r in reviews)
 
     per_metric: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    labels: dict[str, Counter] = defaultdict(Counter)  # a review can label a measure per hero (ability stacks)
     for r in reviews:
         for c in r["comparisons"]:
             if c.get("percentile") is not None and c["direction"] != 0:
+                labels[c["key"]][c.get("label") or METRIC_BY_KEY[c["key"]].label] += 1
                 good = c["percentile"] if c["direction"] > 0 else 1 - c["percentile"]
                 per_metric[c["key"]].append({"match_id": r["match"]["match_id"], "value": c["value"], "median": c["median"],
                                              "good": good, "verdict": c["verdict"], "peer_median": c.get("peer_median"),
-                                             "peer_verdict": c.get("peer_verdict"), "tier_median": c.get("tier_median")})
+                                             "peer_verdict": c.get("peer_verdict"), "tier_median": c.get("tier_median"),
+                                             "percentile": c["percentile"], "peer_percentile": c.get("peer_percentile")})
     metrics = []
     for key, games in per_metric.items():
         m = METRIC_BY_KEY[key]
@@ -77,7 +81,7 @@ def summarize(reviews: list[dict[str, Any]]) -> dict[str, Any]:
         half = len(goods) // 2
         trend = float(np.mean(goods[:half]) - np.mean(goods[half:])) if half >= 2 else None
         metrics.append({
-            "key": key, "label": m.label, "group": m.group, "unit": m.unit, "why": m.why, "weight": m.weight,
+            "key": key, "label": labels[key].most_common(1)[0][0] if labels[key] else m.label, "group": m.group, "unit": m.unit, "why": m.why, "weight": m.weight,
             "games": len(games), "flagged": flagged, "strong": strong,
             "flagged_share": flagged / len(games), "strong_share": strong / len(games),
             "typical_value": float(np.median([g["value"] for g in games])),

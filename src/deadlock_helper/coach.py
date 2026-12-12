@@ -13,9 +13,16 @@ from typing import Any
 
 import anthropic
 
-from .config import Paths, anthropic_api_key
+from .config import Paths, anthropic_api_key, setting
 
 MODEL = "claude-opus-5-5"
+# model id -> (name, note) for the Settings page; prices per million input/output tokens
+MODELS = {
+    "claude-opus-5-5": ("Claude Opus 5.5", "Best reviews. $4 / $20 per million tokens."),
+    "claude-sonnet-5-5": ("Claude Sonnet 5.5", "Close to Opus at half the price. $2 / $10 per million tokens."),
+    "claude-haiku-5-5": ("Claude Haiku 5.5", "Cheapest and fastest, shallower reviews. $0.10 / $0.50 per million tokens."),
+}
+NO_KEY = "No Claude API key yet. Add one under Settings to get written reviews."
 KNOWLEDGE = Path(__file__).resolve().parents[2] / "docs" / "game-knowledge.md"
 
 INSTRUCTIONS = """You are a Deadlock coach reviewing one of a player's matches.
@@ -59,6 +66,42 @@ def available() -> bool:
     return anthropic_api_key() is not None
 
 
+def model() -> str:
+    m = setting("coach_model")
+    return m if m in MODELS else MODEL
+
+
+def _request(model_id: str) -> dict[str, Any]:
+    """Model-specific request options. Server-side refusal fallbacks exist for Opus and Sonnet,
+    not Haiku."""
+    if model_id.startswith("claude-haiku"):
+        return {}
+    return {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"}
+
+
+def check_key(key: str | None = None, model_id: str | None = None) -> str:
+    """Validate a key (default: the saved one) with a free token count. Returns a short message;
+    raises CoachError when it doesn't work."""
+    key = key or anthropic_api_key()
+    if not key:
+        raise CoachError(NO_KEY)
+    model_id = model_id or model()
+    try:
+        anthropic.Anthropic(api_key=key, max_retries=1, timeout=20).messages.count_tokens(
+            model=model_id, messages=[{"role": "user", "content": "ping"}])
+    except anthropic.AuthenticationError as e:
+        raise CoachError("The Claude API rejected this key.") from e
+    except anthropic.PermissionDeniedError as e:
+        raise CoachError(f"This key can't use {MODELS.get(model_id, (model_id,))[0]}.") from e
+    except anthropic.NotFoundError as e:
+        raise CoachError(f"{model_id} isn't available to this key.") from e
+    except anthropic.APIStatusError as e:
+        raise CoachError(f"Claude API error {e.status_code}: {e.message}") from e
+    except anthropic.APIConnectionError as e:
+        raise CoachError("Couldn't reach the Claude API. Check the connection.") from e
+    return f"The key works with {MODELS.get(model_id, (model_id,))[0]}."
+
+
 def _cache_path(paths: Paths, review: dict[str, Any]) -> Path:
     m, a = review["match"]["match_id"], review["player"]["account_id"]
     return paths.root / "cache" / "reviews" / f"{m}_{a}.md"
@@ -78,7 +121,7 @@ def write_review(paths: Paths, review: dict[str, Any], refresh: bool = False) ->
     if not refresh and (text := cached(paths, review)) is not None:
         return text
     if not available():
-        raise CoachError("ANTHROPIC_API_KEY is not set. Add it to .env to get written reviews.")
+        raise CoachError(NO_KEY)
 
     payload = json.dumps(_compact(review), default=str, separators=(",", ":"))
     text = _ask(INSTRUCTIONS, f"Review this match:\n\n{payload}")
@@ -156,7 +199,7 @@ def write_patterns(paths: Paths, account_id: int, summary: dict[str, Any], hero:
     if not refresh and (text := cached_patterns(paths, account_id, summary, hero)) is not None:
         return text
     if not available():
-        raise CoachError("ANTHROPIC_API_KEY is not set. Add it to .env to get written plans.")
+        raise CoachError(NO_KEY)
     compact = {k: v for k, v in summary.items() if k not in ("metrics",)}
     for key in ("recurring", "strengths"):
         compact[key] = [{k: v for k, v in m.items() if k != "per_game"} for m in summary.get(key, [])]
@@ -182,19 +225,19 @@ def _ask(instructions: str, content: str) -> str:
         {"type": "text", "text": instructions},
         {"type": "text", "text": "# Game reference\n\n" + KNOWLEDGE.read_text(), "cache_control": {"type": "ephemeral"}},
     ]
-    client = anthropic.Anthropic()
+    client = anthropic.Anthropic(api_key=anthropic_api_key())
+    model_id = model()
     try:
         response = client.beta.messages.create(
-            model=MODEL,
+            model=model_id,
             max_tokens=16000,
-            betas=["server-side-fallback-2026-07-01"],
-            fallbacks="default",
+            **_request(model_id),
             output_config={"effort": "high"},
             system=system,
             messages=[{"role": "user", "content": content}],
         )
     except anthropic.AuthenticationError as e:
-        raise CoachError("The Claude API rejected the key in ANTHROPIC_API_KEY.") from e
+        raise CoachError("The Claude API rejected the saved key. Check it under Settings.") from e
     except anthropic.RateLimitError as e:
         raise CoachError("Claude API rate limit reached. Try again in a minute.") from e
     except anthropic.APIStatusError as e:

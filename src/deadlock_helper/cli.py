@@ -169,6 +169,26 @@ def cmd_serve(args: argparse.Namespace, paths: Paths) -> None:
     serve(paths, args.host, args.port, open_browser=not args.no_browser)
 
 
+def cmd_pack(args: argparse.Namespace, paths: Paths) -> None:
+    from .pack import build_pack
+
+    try:
+        m = build_pack(paths, Path(args.out))
+    except ValueError as e:
+        raise SystemExit(f"error: {e}") from None
+    print(f"Pack written to {args.out}: {len(m['files'])} files, {m['total_bytes'] / 1e6:.0f} MB. "
+          "Host the folder anywhere static; others run `deadlock-helper sync <its URL>`.")
+
+
+def cmd_sync(args: argparse.Namespace, paths: Paths) -> None:
+    from .pack import sync
+
+    try:
+        sync(paths, args.source)
+    except (ValueError, OSError) as e:
+        raise SystemExit(f"error: {e}") from None
+
+
 def cmd_status(args: argparse.Namespace, paths: Paths) -> None:
     from .build import built_match_ids
     from .download import load_failed
@@ -257,9 +277,20 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--minute", type=int, default=0)
     p.set_defaults(func=cmd_schedule)
 
+    p = sub.add_parser("pack", help="write a benchmark pack (the benchmark's results, no match data, ~60 MB) for others to sync")
+    p.add_argument("out", help="output directory (outside the data dir)")
+    p.set_defaults(func=cmd_pack)
+
+    p = sub.add_parser("sync", help="download or update a benchmark pack into the data dir (lite mode)")
+    p.add_argument("source", help="the pack's URL or directory")
+    p.set_defaults(func=cmd_sync)
+
     p = sub.add_parser("status", help="show what has been collected")
     p.set_defaults(func=cmd_status)
 
     args = parser.parse_args(argv)
     paths = Paths(args.data_dir.resolve()) if args.data_dir else Paths.default()
+    from .config import use_settings
+
+    use_settings(paths.root)
     args.func(args, paths)

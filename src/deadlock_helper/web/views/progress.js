@@ -1,5 +1,5 @@
 // Progress over time: each review measure across your games, oldest to newest, with a 5-game
-// running median and that game's benchmarks (top players, your level).
+// running median and flat benchmarks (top players, your level) for the heroes you played here.
 import { api, fmtValue, h, heroName, loadPlot, plotStyle } from "../ui.js";
 
 // Shown first; the rest sit behind "More measures".
@@ -34,24 +34,25 @@ export async function renderProgress(slot, meta, account, heroFilter) {
     h("span", { role: "listitem" }, h("i", { class: "lg-dot won" }), "Your game (won)"),
     h("span", { role: "listitem" }, h("i", { class: "lg-dot" }), "Your game (lost)"),
     h("span", { role: "listitem" }, h("i", { class: "lg-line you" }), `You, median of the last ${WINDOW} games`),
-    h("span", { role: "listitem" }, h("i", { class: "lg-line top" }), "Top players on that hero"),
+    h("span", { role: "listitem" }, h("i", { class: "lg-line top" }), heroFilter ? "Top players on this hero" : "Top players on your heroes"),
     h("span", { role: "listitem" }, h("i", { class: "lg-line peer" }), "Your level"));
 
   // draw at the card's real width so text isn't scaled down
   const W = slot.clientWidth || 1100, GAP = 19, MIN = 380;
   const cols = Math.max(1, Math.floor((W + GAP) / (MIN + GAP)));
   const width = Math.floor((W - (cols - 1) * GAP) / cols) - 34;
-  const grid = h("div", { class: "progress-grid" }, first.map((m) => chartCard(Plot, meta, games, m, width)));
+  const grid = h("div", { class: "progress-grid" }, first.map((m) => chartCard(Plot, meta, games, m, width, data.benchmarks?.[m.key])));
   const more = h("details", { class: "more-measures" },
     h("summary", {}, `More measures (${rest.length})`));
   more.addEventListener("toggle", () => {
-    if (more.open && more.children.length === 1) more.append(h("div", { class: "progress-grid" }, rest.map((m) => chartCard(Plot, meta, games, m, width))));
+    if (more.open && more.children.length === 1) more.append(h("div", { class: "progress-grid" }, rest.map((m) => chartCard(Plot, meta, games, m, width, data.benchmarks?.[m.key]))));
   }, { once: false });
 
   slot.replaceChildren(...[
     h("p", { class: "lede", style: { marginBottom: "1rem" } },
       `Your last ${games.length} ${heroFilter ? `${heroName(meta, heroFilter)} ` : ""}games, oldest on the left. `,
-      "Benchmarks follow the hero you played in each game, so they step when you switch heroes."),
+      heroFilter ? "Dashed lines are the typical game of top players and of players at your level on this hero, from the current data."
+        : "Dashed lines are the typical game of top players and of players at your level on the heroes you played here, weighted by how often you played each."),
     legend, grid, more,
     data.skipped ? h("p", { class: "small muted" }, `${data.skipped} games couldn't be read and are left out.`) : null].filter(Boolean));
 }
@@ -63,17 +64,18 @@ function median(xs) {
   return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
 }
 
-function chartCard(Plot, meta, games, m, width) {
+function chartCard(Plot, meta, games, m, width, bench = {}) {
   const rows = games.map((g, i) => {
     const v = g.values[m.key] ?? {};
-    return { i: i + 1, start: g.start_time, hero: heroName(meta, g.hero_id), won: g.won, v: v.value, top: v.median, peer: v.peer_median };
+    return { i: i + 1, start: g.start_time, hero: heroName(meta, g.hero_id), won: g.won, v: v.value, top: v.hero_top, peer: v.hero_peer };
   }).filter((d) => d.v != null);
   rows.forEach((d, j) => { d.roll = median(rows.slice(Math.max(0, j - WINDOW + 1), j + 1).map((x) => x.v)); });
 
   // headline: last 5 vs the 5 before, in plain words
   const recent = median(rows.slice(-WINDOW).map((d) => d.v));
   const before = median(rows.slice(-2 * WINDOW, -WINDOW).map((d) => d.v));
-  const topNow = median(rows.slice(-WINDOW).map((d) => d.top));
+  const topNow = bench?.top ?? null;
+  const flat = (y) => (y == null ? [] : [{ i: 0.5, y }, { i: n + 0.5, y }]);
   let trend = null;
   if (recent != null && before != null && before !== 0) {
     const change = (recent - before) / Math.abs(before);
@@ -98,14 +100,14 @@ function chartCard(Plot, meta, games, m, width) {
     x: { domain: [0.5, n + 0.5], label: null, ticks, tickFormat: (i) => (games[i - 1] ? shortDate(games[i - 1].start_time) : "") },
     y: { label: null, grid: true, nice: true, ticks: 4, tickFormat: fmt, zero: m.unit === "pct" || m.unit === "count" },
     marks: [
-      Plot.line(rows, { x: "i", y: "top", curve: "step", stroke: COLORS.top, strokeWidth: 2, strokeDasharray: "6,4" }),
-      Plot.line(rows, { x: "i", y: "peer", curve: "step", stroke: COLORS.peer, strokeWidth: 2, strokeDasharray: "1,4", strokeLinecap: "round" }),
+      Plot.line(flat(bench?.top), { x: "i", y: "y", stroke: COLORS.top, strokeWidth: 2, strokeDasharray: "6,4" }),
+      Plot.line(flat(bench?.peer), { x: "i", y: "y", stroke: COLORS.peer, strokeWidth: 2, strokeDasharray: "1,4", strokeLinecap: "round" }),
       Plot.line(rows, { x: "i", y: "roll", stroke: COLORS.you, strokeWidth: 2 }),
       Plot.dot(rows, { x: "i", y: "v", r: 4, fill: (d) => (d.won ? COLORS.you : "#1f1e1c"), stroke: COLORS.you, strokeWidth: 1.5 }),
       Plot.tip(rows, Plot.pointerX({
         x: "i", y: "v",
         title: (d) => [`${shortDate(d.start)}, ${d.hero}, ${d.won ? "won" : "lost"}`, `You: ${fmt(d.v)}`,
-          `Top players: ${fmt(d.top)}`, d.peer != null ? `Your level: ${fmt(d.peer)}` : null].filter(Boolean).join("\n"),
+          d.top != null ? `Top players on ${d.hero}: ${fmt(d.top)}` : null, d.peer != null ? `Your level on ${d.hero}: ${fmt(d.peer)}` : null].filter(Boolean).join("\n"),
       })),
     ],
   });

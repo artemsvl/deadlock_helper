@@ -1,5 +1,6 @@
 """Analysis + replay payload, on a temporary data dir built from the fixture match."""
 
+import numpy as np
 import polars as pl
 import pytest
 
@@ -163,3 +164,77 @@ def test_percentile_in_distribution():
     assert percentile_in(dist, 95, True) == 100
     assert percentile_in(dist, 55, False) == 37.5  # lower is better: being above the median is worse
     assert percentile_in(dist, None, True) is None
+
+
+def test_same_named_styles_split_by_items():
+    from deadlock_helper.playstyles import _split_by_items
+
+    def style(name, sig, core):
+        return {"name": name, "signature": [{"item_id": i} for i in sig],
+                "core": {"early": [{"item_id": i, "rate": r} for i, r in core.items()], "mid": [], "late": []}}
+
+    names = {1: "Mercurial Magnum", 2: "Sprint Boots", 3: "Extra Spirit"}.get
+    # one has a signature item the other lacks; the other differs by a core item bought far more often
+    a, b = style("Standard", [1], {3: 0.6}), style("Standard", [], {2: 0.9, 3: 0.6})
+    _split_by_items([a, b], "name", names)
+    assert (a["name"], b["name"]) == ("Standard, with Mercurial Magnum", "Standard, with Sprint Boots")
+    # nothing sets them apart: names stay the same (letters get added later)
+    c, d = style("Gun", [], {3: 0.6}), style("Gun", [], {3: 0.55})
+    _split_by_items([c, d], "name", names)
+    assert c["name"] == d["name"] == "Gun"
+
+
+def test_side_effect_metrics_are_never_praised():
+    import polars as pl
+
+    from deadlock_helper import sketch
+    from deadlock_helper.review import METRICS, compare
+
+    m = next(x for x in METRICS if x.key == "souls_lost_on_death")
+    ref = sketch.make(pl.Series([float(v) for v in range(100, 1100, 10)]))
+    assert compare(5.0, ref, m)["verdict"] == "typical"  # losing almost nothing is not a strength
+    assert compare(5000.0, ref, m)["verdict"] == "improve"  # losing a lot is still a problem
+
+
+def test_plan_builds_follow_the_style(tmp_path, monkeypatch):
+    """Each style lists the builds played in its own games; a big, winning build outranks a tiny lucky one."""
+    from types import SimpleNamespace
+
+    rows = []
+    def add(style, build, games, wins):
+        rows.extend({"style": style, "hero_build_id": build, "won": i < wins} for i in range(games))
+    add("Gun", 1, 300, 180)  # 60% over 300 games
+    add("Gun", 2, 12, 12)    # 100% over 12 games: luck
+    add("Gun", None, 200, 100)
+    add("Spirit", 3, 200, 100)
+    add("Spirit", 4, 100, 30)  # 30% against the style's 43%: clearly losing, left out
+    feats = pl.DataFrame(rows, schema={"style": pl.String, "hero_build_id": pl.Int64, "won": pl.Boolean})
+    ds = Dataset(Paths(tmp_path))
+    monkeypatch.setattr(ds, "_hero_features_with_style", lambda hero_id: feats)
+    monkeypatch.setattr(ds, "styles", lambda hero_id: None)
+    monkeypatch.setattr(ds, "builds", lambda: {i: SimpleNamespace(name=f"Build {i}") for i in (1, 2, 3, 4)})
+    monkeypatch.setattr(ds, "lane_matchups", lambda hero_id, min_games: {"matchups": [], "overall": None})
+    plan = ds.plan(7, [])
+    by_style = {s["style"]: [b["hero_build_id"] for b in s["builds"]] for s in plan["styles"]}
+    assert by_style == {"Gun": [1, 2], "Spirit": [3]}
+    gun = next(s for s in plan["styles"] if s["style"] == "Gun")
+    assert gun["builds"][0]["share"] == 300 / 512
+    # hero-wide fallback: the 12-game build is under 3% of the 812 games played with a build
+    assert [b["hero_build_id"] for b in plan["builds"]] == [1, 3]
+
+
+def test_heat_puts_every_base_at_the_bottom(dataset, tables):
+    """Team 1's positions are rotated 180 degrees; zone shares cover the whole phase."""
+    from deadlock_helper.geometry import MapGeometry
+    from deadlock_helper.heatmap import heat
+
+    geom = MapGeometry(radius=10752.0, lanes={"yellow": np.array([[-8000.0, -9000.0], [-8000.0, 9000.0]])}, objective_positions={})
+    players = tables["players"]
+    for team in (0, 1):
+        rows = players.filter(pl.col("team") == team).select("match_id", "player_slot")
+        h = heat(dataset.paths, rows, "early", geom.radius, geom)
+        assert h["games"] == rows.height
+        assert abs(sum(h["zones"].values()) - 1) < 1e-9
+        # early on, players stand on their own half: after rotating, that's the bottom (y < 0) for both teams
+        own_half = sum(s for ix, iy, s in h["cells"] if iy >= 28)
+        assert own_half > 0.6, (team, own_half)

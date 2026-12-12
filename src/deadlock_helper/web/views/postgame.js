@@ -70,25 +70,32 @@ function content(meta, m, slot, Plot, width = 640) {
 
   const board = (team) => h("div", { class: `pg-team t${team}` },
     h("h3", {}, h("img", { class: "patron", src: TEAM_PORTRAITS[team], alt: "" }), `${TEAM_NAMES[team] ?? `Team ${team}`}${team === myTeam ? " (your team)" : ""}`, m.match.winning_team === team ? h("span", { class: "pg-win" }, "won") : null),
-    h("table", { class: "pg-table" },
-      h("tbody", {}, m.players.filter((p) => p.team === team).sort((a, b) => (b.net_worth ?? 0) - (a.net_worth ?? 0)).map((p) => {
+    // one grid row per player: every row the same height (items always take a 2 × 6 block)
+    h("div", { class: "pg-rows", role: "list" },
+      m.players.filter((p) => p.team === team).sort((a, b) => (b.net_worth ?? 0) - (a.net_worth ?? 0)).map((p) => {
         const items = finalItems(m.items[p.player_slot] ?? [], meta);
-        return h("tr", { class: p.player_slot === slot ? "me" : "" },
-          h("td", { class: "pg-hero" },
+        return h("div", { class: `pg-row${p.player_slot === slot ? " me" : ""}`, role: "listitem" },
+          h("span", { class: "pg-hero" },
             h("img", { src: meta.heroes[p.hero_id]?.icon ?? "", alt: "" }),
-            h("span", {}, h("b", {}, heroName(meta, p.hero_id)), p.lb_name ? h("small", {}, p.lb_name) : p.player_slot === slot ? h("small", {}, "you") : null)),
-          h("td", { class: "pg-kda" }, `${p.kills}/${p.deaths}/${p.assists}`),
-          h("td", { class: "pg-souls" }, soulsTag(p.net_worth)),
-          h("td", { class: "pg-items" }, items.map((id) => itemIcon(meta, id))));
-      }))));
+            h("span", { class: "pg-name" }, h("b", {}, heroName(meta, p.hero_id)),
+              p.lb_name ? h("small", {}, p.lb_name) : p.player_slot === slot ? h("small", {}, "you") : null)),
+          h("span", { class: "pg-kda", "aria-label": "Kills / deaths / assists" }, `${p.kills}/${p.deaths}/${p.assists}`),
+          h("span", { class: "pg-souls" }, soulsTag(p.net_worth)),
+          h("span", { class: "pg-items" }, items.map((id) => h("span", { class: `pg-item slot-${meta.items[id]?.slot ?? "weapon"}` }, itemIcon(meta, id))),
+            Array.from({ length: Math.max(0, 12 - items.length) }, () => h("span", { class: "pg-item vacant", "aria-hidden": "true" }))));
+      })));
 
   return [header, chart ? h("div", { class: "chart" }, chart) : null, chart ? legend : null,
     h("div", { class: "pg-teams" }, board(myTeam), board(1 - myTeam))];
 }
 
-// What a player ended with: bought and never sold, most expensive first.
+// What a player ended with: bought and never sold, grouped like the game's inventory
+// (weapon, vitality, spirit), most expensive first inside each.
+const SLOT_ORDER = { weapon: 0, vitality: 1, spirit: 2 };
 function finalItems(rows, meta) {
-  return rows.filter(([id, , sold]) => sold == null && meta.items[id])
+  const kept = rows.filter(([id, , sold]) => sold == null && meta.items[id])
     .sort((a, b) => (meta.items[b[0]].cost ?? 0) - (meta.items[a[0]].cost ?? 0) || a[1] - b[1])
-    .slice(0, 12).map(([id]) => id);
+    .slice(0, 12);
+  return kept.sort((a, b) => (SLOT_ORDER[meta.items[a[0]].slot] ?? 3) - (SLOT_ORDER[meta.items[b[0]].slot] ?? 3)
+    || (meta.items[b[0]].cost ?? 0) - (meta.items[a[0]].cost ?? 0)).map(([id]) => id);
 }

@@ -3,17 +3,22 @@
 from __future__ import annotations
 
 import asyncio
+import os
+from pathlib import Path
 
 import polars as pl
 
 from .api import Client
-from .config import Paths
+from .config import Paths, cache_limit_bytes
 from .download import fetch_one, load_raw
 
 
 def load_or_fetch(paths: Paths, match_id: int) -> dict:
-    """Raw match metadata from disk, downloading it first if it isn't there."""
-    if not paths.raw_file(match_id).exists():
+    """Raw match metadata from disk, downloading it first if it isn't there. With a benchmark pack
+    (lite mode) the downloads are a cache: opening a match marks it recent, and the oldest are
+    evicted past DEADLOCK_CACHE_MB."""
+    f = paths.raw_file(match_id)
+    if not f.exists():
         print(f"Downloading match {match_id} ...")
 
         async def run() -> None:
@@ -21,7 +26,27 @@ def load_or_fetch(paths: Paths, match_id: int) -> dict:
                 await fetch_one(client, paths, match_id)
 
         asyncio.run(run())
+        if paths.lite:
+            evict_raw(paths, cache_limit_bytes(), keep=f)
+    elif paths.lite:
+        os.utime(f)  # most recently opened survives eviction longest
     return load_raw(paths, match_id)
+
+
+def evict_raw(paths: Paths, limit: int, keep: Path | None = None) -> int:
+    """Delete the least recently opened raw matches until they fit in `limit` bytes."""
+    files = [(p.stat(), p) for p in paths.raw.glob("*/*.json.gz")]
+    total = sum(st.st_size for st, _ in files)
+    removed = 0
+    for st, p in sorted(files, key=lambda x: x[0].st_mtime):
+        if total <= limit:
+            break
+        if p == keep:
+            continue
+        p.unlink(missing_ok=True)
+        total -= st.st_size
+        removed += 1
+    return removed
 
 
 def _mmss(s: float | None) -> str:

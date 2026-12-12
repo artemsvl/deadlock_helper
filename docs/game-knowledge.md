@@ -85,7 +85,7 @@ factual and short.
 | Items | items top players buy more against these enemies | counter-building |
 | Threats | CC on you by type and hero, enemy healing, enemy damage mix, enemy resist items | what to answer |
 | Time use | share of each phase fighting / farming / on objectives / in lane / moving / idle / dead, and grouped | what you were doing, not just where |
-| Fighting | hero damage/min, damage taken/min, accuracy, headshot rate, kill participation | fight quality |
+| Fighting | hero damage/min, damage taken/min, bullets landed on heroes/min, bullets landed on troopers, camps and objectives/min, shots missed/min, headshot rate, kill participation | fight quality; shots are split by target because the game counts hits on heroes but not misses on them, so one overall accuracy mixes aim with how much you farm with your gun |
 | Movement | time share in own lane / other lanes / jungle per phase, time in the enemy half | playstyle and map presence |
 
 Benchmarks come from the data: the same hero played by leaderboard players in the same
@@ -118,9 +118,21 @@ Debuff Remover is now **Dispel Magic**, Curse is **Cursed Relic**, Armor Piercin
 - **Enemy has Dispel Magic or Unstoppable:** bait the cooldown (45 s / 60 s) before committing your stun.
   Cursed Relic still strips Metal Skin, Ethereal Shift and Divine Barrier, but not Unstoppable.
 
+Item-specific traps (each item's own text, the wiki, and r/DeadlockTheGame comments, 2026):
+- Tankbuster's bonus ignores spirit resist: barriers (Spirit Shielding) or a parry, not resist.
+- Siphon Bullets' stolen health ignores healing modifiers: anti-heal does nothing; Plated Armor's on-hit prevention does.
+- Cheat Death already cuts its owner's healing by 60% and clears non-stun debuffs: "curse it after it triggers" (Cursed Relic) or stun it.
+- Cursed Relic locks items, so Dispel Magic can't answer it; Unstoppable makes it do nothing.
+- Armor Piercer ignores bullet resist and deflection on proc; Metal Skin makes bullet shred pointless while it's up.
+- Metal Skin does little against hybrids like Haze or Infernus, whose gun also deals spirit damage.
+- Spellbreaker cuts single big spirit hits (it "completely counters" Paradox's carbine burst).
+- The full per-item catalogue is in `src/deadlock_helper/counters.py`.
+
 What top players actually do (this dataset):
-- They react more to healing (Healbane) and stuns (Debuff Reducer, Spellbreaker) than to resist stacking.
-- Buying lifesteal or Mystic Vulnerability gets answered with Healbane within ~2 minutes much more often.
+- Against whole-team threats they adapt: spirit-heavy teams +12 points spirit resist held, gun-heavy +6 bullet
+  defences, CC-heavy +6 status resist or cleanse, healing-heavy +5 anti-heal, melee-heavy +3 parry/melee resist.
+- Against a single enemy item they barely change their build (answers are held about as often either way);
+  exceptions include Spirit Burn, Crippling Headshot and Inhibitor after an enemy's Bullet Lifesteal.
 
 ### Known conflicts in sources
 

@@ -1,22 +1,36 @@
 // Home: your recent games, what keeps happening across them, and a training plan.
-import { api, claudeBlock, clock, fmtValue, getMeta, h, heroName, heroVars, nameArt, ordinal, pct, soulsTag, stamp, tabs } from "../ui.js";
+import { api, claudeBlock, clock, fmtValue, getMe, getMeta, h, heroName, heroVars, nameArt, ordinal, parseAccount, post, setStoredAccount, soulsTag, stamp, storedAccount, tabs } from "../ui.js";
+import { renderBadges } from "./badges.js";
 import { economyWindow } from "./economy.js";
 import { renderHeatmap } from "./heatmap.js";
 import { renderLadder } from "./ladder.js";
+import { DEFAULT_WINDOW, WINDOWS, deathsBlock, heroPool, matchups, personalBests, recordCard, sessionsBlock, skillProfile, skippedItems, steadiness, winLoss, windowBar, windowLabel, winningNumbers, worthKnowing } from "./overview.js";
 import { renderProgress } from "./progress.js";
 
-const HOME_TABS = [["overview", "What keeps happening"], ["rank", "By rank"], ["map", "Map"], ["progress", "Progress"], ["games", "Games"]];
+const HOME_TABS = [["overview", "Overview"], ["rank", "By rank"], ["map", "Map"], ["progress", "Progress"], ["badges", "Badges"], ["games", "Games"]];
 
 const fmtDate = (unix) =>
   new Date(unix * 1000).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 
 export async function renderMe(view, accountId, params) {
-  const [meta, me] = await Promise.all([getMeta(), api("/api/me")]);
+  const [meta, me] = await Promise.all([getMeta(), getMe()]);
   const account = accountId ?? me.account_id;
   const own = account != null && account === me.account_id;
   const base = own && accountId == null ? "#/" : `#/player/${account}`;
+  if (account == null) {
+    view.replaceChildren(welcome(me));
+    return null;
+  }
   const heroFilter = params?.get("hero") ? Number(params.get("hero")) : null;
   const tab = HOME_TABS.some(([k]) => k === params?.get("tab")) ? params.get("tab") : "overview";
+  const win = WINDOWS.includes(params?.get("w")) ? params.get("w") : DEFAULT_WINDOW;
+  // overview links keep the chosen window of games
+  const overviewHref = (hero, w = win) => {
+    const q = new URLSearchParams();
+    if (hero) q.set("hero", hero);
+    if (w !== DEFAULT_WINDOW) q.set("w", w);
+    return q.toString() ? `${base}?${q}` : base;
+  };
 
   const switcher = h("details", { class: "small muted" },
     h("summary", { style: { cursor: "pointer" } }, "Look at another player"),
@@ -24,19 +38,18 @@ export async function renderMe(view, accountId, params) {
       class: "filters", style: { marginTop: "0.6rem" },
       onsubmit: (e) => {
         e.preventDefault();
-        const v = e.target.elements.account.value.trim();
-        if (/^\d+$/.test(v)) location.hash = `#/player/${v}`;
+        const id = parseAccount(e.target.elements.account.value);
+        if (id != null) location.hash = `#/player/${id}`;
       },
     },
-      h("input", { name: "account", type: "search", inputmode: "numeric", placeholder: "Account id (Steam32)", "aria-label": "Account id" }),
-      h("button", { class: "btn", type: "submit" }, "Open")));
-
-  if (account == null) {
-    view.replaceChildren(h("div", { class: "page-head" }, h("h1", {}, "Your games"),
-      h("p", { class: "lede" }, "Set DEADLOCK_ACCOUNT_ID in .env to open your games here, or enter an account id."), switcher));
-    switcher.open = true;
-    return null;
-  }
+      h("input", { name: "account", type: "search", placeholder: "Account id or Steam profile link", "aria-label": "Account id or Steam profile link" }),
+      h("button", { class: "btn", type: "submit" }, "Open")),
+    // make another account "my games" in this browser, or go back to the server's default
+    !own ? h("button", { class: "btn small", type: "button", style: { marginTop: "0.6rem" },
+      onclick: () => { setStoredAccount(account); location.hash = "#/"; } }, "These are my games") : null,
+    own && storedAccount() != null && storedAccount() !== me.server_account_id
+      ? h("button", { class: "btn small", type: "button", style: { marginTop: "0.6rem" },
+        onclick: () => { setStoredAccount(null); if (location.hash === "#/" || location.hash === "") location.reload(); else location.hash = "#/"; } }, "Forget my account in this browser") : null);
 
   const { matches, note } = await api(`/api/players/${account}/matches`);
   const normal = matches.filter((m) => m.game_mode === 1);
@@ -46,9 +59,9 @@ export async function renderMe(view, accountId, params) {
   const shown = heroFilter ? normal.filter((m) => m.hero_id === heroFilter) : normal;
 
   const chips = h("div", { class: "chips", role: "group", "aria-label": "Hero" },
-    h("a", { class: "chip", href: tab === "overview" ? base : `${base}?tab=${tab}`, "aria-current": heroFilter == null ? "true" : null }, "All heroes", h("span", { class: "n" }, normal.length)),
+    h("a", { class: "chip", href: tab === "overview" ? overviewHref(null) : `${base}?tab=${tab}`, "aria-current": heroFilter == null ? "true" : null }, "All heroes", h("span", { class: "n" }, normal.length)),
     Object.entries(heroCounts).sort((a, b) => b[1] - a[1]).map(([hid, n]) =>
-      h("a", { class: "chip", href: `${base}?hero=${hid}${tab === "overview" ? "" : `&tab=${tab}`}`, "aria-current": Number(hid) === heroFilter ? "true" : null },
+      h("a", { class: "chip", href: tab === "overview" ? overviewHref(hid) : `${base}?hero=${hid}&tab=${tab}`, "aria-current": Number(hid) === heroFilter ? "true" : null },
         heroName(meta, Number(hid)), h("span", { class: "n" }, n))));
 
   const banner = h("header", { class: "banner", style: heroVars(meta, mainHero) },
@@ -57,12 +70,14 @@ export async function renderMe(view, accountId, params) {
       h("p", { class: "lede", style: { marginTop: "0.9rem" } },
         "Your recent games next to leaderboard players on the same hero, and what keeps coming back."),
       h("div", { class: "filters", style: { marginTop: "1.2rem" } }, chips),
+      !own && me.account_id != null ? friendActions(account, me.account_id) : null,
       h("div", { style: { marginTop: "0.7rem" } }, switcher)));
 
   const tabLink = (k) => {
     const q = new URLSearchParams();
     if (heroFilter) q.set("hero", heroFilter);
     if (k !== "overview") q.set("tab", k);
+    else if (win !== DEFAULT_WINDOW) q.set("w", win);
     const qs = q.toString();
     return qs ? `${base}?${qs}` : base;
   };
@@ -88,21 +103,73 @@ export async function renderMe(view, accountId, params) {
     renderLadder(ladderSlot, meta, account, heroFilter);
     return null;
   }
+  if (tab === "badges") {
+    const badgeSlot = h("section", { class: "section", style: { marginTop: 0 } });
+    view.replaceChildren(banner, tabBar, badgeSlot);
+    renderBadges(badgeSlot, account, { own }).catch((err) => badgeSlot.replaceChildren(h("p", { class: "error" }, `Couldn't read the badges: ${err.message}`)));
+    return null;
+  }
   if (tab === "progress") {
     const progressSlot = h("section", { class: "section", style: { marginTop: 0 } });
     view.replaceChildren(banner, tabBar, progressSlot);
     renderProgress(progressSlot, meta, account, heroFilter);
     return null;
   }
-  const patternsSlot = h("div", {}, h("p", { class: "loading", style: { padding: "1rem 0" } }, "Reading your games and comparing them with top players…"));
-  view.replaceChildren(banner, tabBar, patternsSlot);
+  // overview: the record over the chosen window first (match history, fast), then the patterns
+  // from the reviewed games (each one downloaded and compared with top players, slower)
+  const barSlot = h("div", {}, windowBar(win, (w) => overviewHref(heroFilter, w), null, null));
+  const recordSlot = h("div", {}, h("p", { class: "loading", style: { padding: "1rem 0" } }, "Counting your games…"));
+  const focusSlot = h("div", {});
+  const profileSlot = h("div", {});
+  const statsSlot = h("div", {});
+  const patternsSlot = h("div", {}, h("p", { class: "loading", style: { padding: "1rem 0" } },
+    "Reading your games and comparing them with top players. Games you haven't opened before are downloaded first…"));
+  const bestsSlot = h("div", {});
+  const planSlot = h("div", {});
+  view.replaceChildren(banner, tabBar, h("div", { class: "ov-page" }, barSlot, recordSlot, focusSlot, profileSlot, statsSlot, patternsSlot, bestsSlot, planSlot));
+  // the match-history parts render first; the hero table gains the per-hero profile once the reviews are in
+  let ov = null, heroProfiles = null;
+  const renderStats = () => ov && statsSlot.replaceChildren(...[worthKnowing(ov), sessionsBlock(ov), heroPool(meta, ov, (hid) => overviewHref(hid), heroProfiles)].filter(Boolean));
 
-  const q = new URLSearchParams({ limit: "15" });
+  const oq = new URLSearchParams({ window: win });
+  if (heroFilter) oq.set("hero_id", heroFilter);
+  api(`/api/players/${account}/overview?${oq}`)
+    .then((o) => {
+      const title = `${windowLabel(win, o.patch_since)}${heroFilter ? ` on ${heroName(meta, heroFilter)}` : ""}`;
+      barSlot.replaceChildren(windowBar(win, (w) => overviewHref(heroFilter, w), o.patch_since, o.totals?.games ?? 0));
+      recordSlot.replaceChildren(recordCard(meta, o, { account, heroFilter, title }));
+      ov = o;
+      renderStats();
+      bestsSlot.replaceChildren(...[personalBests(meta, o, account)].filter(Boolean));
+    })
+    .catch((err) => recordSlot.replaceChildren(h("p", { class: "error" }, `Couldn't read your match history: ${err.message}`)));
+
+  const q = new URLSearchParams({ limit: "40", window: win });
   if (heroFilter) q.set("hero_id", heroFilter);
   api(`/api/players/${account}/patterns?${q}`)
-    .then((p) => patternsSlot.replaceChildren(...patternsView(p, account, q, meta)))
+    .then((p) => {
+      const { focus, profile, rest, plan } = patternsView(p, account, q, meta);
+      focusSlot.replaceChildren(...(focus ? [focus] : []));
+      profileSlot.replaceChildren(...[profile, winningNumbers(p)].filter(Boolean));
+      patternsSlot.replaceChildren(...rest);
+      planSlot.replaceChildren(...(plan ? [plan] : []));
+      if (p.hero_profiles) { heroProfiles = p.hero_profiles; renderStats(); }
+    })
     .catch((err) => patternsSlot.replaceChildren(h("p", { class: "error" }, `Couldn't read your games: ${err.message}`)));
   return null;
+}
+
+// on someone else's page: compare with you, and keep them in your friends
+function friendActions(account, mine) {
+  const add = h("button", { class: "btn small primary", type: "button", hidden: true }, "Add to friends");
+  api(`/api/friends?account=${mine}`).then((f) => { add.hidden = f.friends.some((x) => x.account_id === account); }).catch(() => {});
+  add.onclick = async () => {
+    add.disabled = true;
+    try { await post("/api/friends", { account: mine, friend: account, add: true }); add.textContent = "Added to friends"; }
+    catch { add.disabled = false; }
+  };
+  return h("div", { class: "filters", style: { marginTop: "0.9rem" } },
+    h("a", { class: "btn small", href: `#/friends/${account}` }, "Compare with you"), add);
 }
 
 function ticket(meta, m, account) {
@@ -130,10 +197,14 @@ function trendText(t) {
 }
 
 function patternsView(p, account, q, meta) {
-  if (!p.games) return [h("p", { class: "muted" }, "No games to compare yet.")];
+  if (!p.games) return { focus: null, profile: null, plan: null, rest: [h("p", { class: "muted" }, "No games to compare yet.")] };
   const lobby = Object.fromEntries((p.lobby ?? []).map((l) => [l.key, l]));
-  const heading = h("h2", { style: { marginBottom: "1.4rem" } },
+  const heading = h("h2", {},
     p.enough ? `What keeps happening in your last ${p.games} games` : "Play a few more games for patterns to show");
+  const partial = p.window && p.window.reviewed < p.window.games
+    ? h("p", { class: "lede" },
+      `Read from your newest ${p.window.reviewed} of the ${p.window.games} games in this window: each game is downloaded and compared with top players, so the patterns stop at 40.`)
+    : null;
 
   const recurring = p.recurring_distinct ?? p.recurring ?? [];
   const tierName = p.next_tier ? (meta.ranks ?? []).find((r) => r.tier === p.next_tier.tier)?.name : null;
@@ -162,25 +233,7 @@ function patternsView(p, account, q, meta) {
       h("p", { class: "why" }, `Better than most top players: you ${fmtValue(m.typical_value, m.unit)}, top players ${fmtValue(m.benchmark, m.unit)}.`)));
   const focus = recurring.length ? focusCard(recurring[0], tierName) : null;
 
-  const d = p.deaths ?? {};
-  const folders = h("div", { class: "folders" },
-    h("section", { class: "window" },
-      h("header", { class: "window-title" }, h("h3", {}, "How you die")),
-      h("ul", { class: "habit-list window-body", style: { margin: 0 } },
-        h("li", {}, h("b", {}, `${d.per_game?.toFixed(1) ?? "–"} deaths`), " per game, ", h("b", {}, `${d.before_10_per_game?.toFixed(1) ?? "–"}`), " of them before 10:00"),
-        h("li", {}, h("b", {}, pct(d.alone_share)), " with no teammate nearby"),
-        h("li", {}, h("b", {}, pct(d.outnumbered_share)), " outnumbered"),
-        h("li", {}, h("b", {}, pct(d.enemy_half_share)), " in the enemy half"))),
-    h("section", { class: "window" },
-      h("header", { class: "window-title" }, h("h3", {}, "Items you keep skipping")),
-      h("div", { class: "window-body" },
-        (p.skipped_items ?? []).length ? h("ul", { class: "habit-list", style: { marginTop: 0 } }, p.skipped_items.slice(0, 4).map((s) =>
-          h("li", {}, h("b", {}, s.name), ` on ${s.hero}: skipped in ${s.games} of ${s.of} games`))) :
-          h("p", { class: "muted small" }, "Nothing you skip regularly."),
-        p.spirit_damage_no_resist_games ? h("p", { class: "small", style: { marginTop: "0.6rem", color: "var(--bone-2)" } },
-          `In ${p.spirit_damage_no_resist_games} games most damage you took was spirit and you bought no spirit resist.`) : null)));
-
-  const plan = h("section", { class: "section", style: { marginTop: "3.4rem" } },
+  const plan = h("section", { class: "section ov-section" },
     h("h2", { style: { marginBottom: "1.2rem" } }, "Training plan"),
     claudeBlock({
       text: p.coach_text, available: p.coach_available && p.enough,
@@ -190,8 +243,15 @@ function patternsView(p, account, q, meta) {
       footer: "Written by Claude from your numbers.",
     }));
   const econ = economyWindow(p.economy, { tierName });
-  return [focus, h("section", { class: "section", style: { marginTop: 0 } }, heading, h("div", { class: "cards" }, issues, strengths),
-    econ ? h("div", { style: { marginTop: "2.2rem" } }, econ) : null, folders), plan];
+  return {
+    focus,
+    profile: skillProfile(p),
+    plan,
+    rest: [deathsBlock(p, meta), steadiness(p),
+      h("section", { class: "section ov-section" }, heading, partial, h("div", { class: "cards" }, issues, strengths),
+        econ ? h("div", { style: { marginTop: "2.2rem" } }, econ) : null),
+      matchups(meta, p), winLoss(p), skippedItems(meta, p)].filter(Boolean),
+  };
 }
 
 // ------------------------------------------------------------------ next-game focus
@@ -216,8 +276,11 @@ const TIPS = {
   first_6400_s: "Once your core is done, save for one big item instead of several small ones.",
   hero_damage_per_min: "Shoot heroes more: poke the enemy laner whenever they walk up to last-hit, and join fights near your lane.",
   kill_participation: "Fights happen near objectives. Rotate to them so you share the kill souls.",
+  hero_hits_per_min: "Keep your gun on heroes: poke whenever an enemy steps up to last-hit, and shoot in fights instead of only using abilities.",
+  other_hits_per_min: "Use your gun to farm: last-hit troopers, clear a camp between waves and shoot Guardians when your wave is on them.",
+  misses_per_min: "Shoot when the shot can land: get into your gun's range before firing and stop shooting at heroes behind cover.",
 };
-const LOWER_IS_BETTER = /death|dead|lost|first_3200|first_6400|unspent/;
+const LOWER_IS_BETTER = /death|dead|lost|first_3200|first_6400|unspent|misses/;
 
 function gameDots(m) {
   const games = (m.per_game ?? []).slice(0, 10).reverse();  // oldest to newest
@@ -259,4 +322,34 @@ function focusCard(m, tierName) {
         })()),
       h("p", { class: "small", style: { marginTop: "1.6rem", color: "var(--paper-mute)" } },
         `Below top players in ${m.flagged} of your last ${m.games} games. ${tierName ? `Aim for ${tierName} first: one tier above the players you're matched with.` : "Aim for your level first."}`)));
+}
+
+// First visit without an account: ask once, remember it in this browser.
+function welcome(me) {
+  const error = h("p", { class: "error small", role: "alert", hidden: true }, "");
+  const form = h("form", {
+    class: "filters", style: { marginTop: "1.2rem" },
+    onsubmit: (e) => {
+      e.preventDefault();
+      const id = parseAccount(e.target.elements.account.value);
+      if (id == null) {
+        error.hidden = false;
+        error.textContent = "That doesn't look like an account id or a Steam profile link with a number in it.";
+        return;
+      }
+      setStoredAccount(id);
+      if (location.hash === "#/" || location.hash === "") window.dispatchEvent(new HashChangeEvent("hashchange"));
+      else location.hash = "#/";
+    },
+  },
+    h("input", { name: "account", type: "search", required: true, autofocus: true, style: { minWidth: "min(100%, 22rem)" },
+      placeholder: "Account id or Steam profile link", "aria-label": "Your account id or Steam profile link" }),
+    h("button", { class: "btn", type: "submit" }, "Show my games"));
+  return h("div", { class: "page-head" },
+    h("h1", {}, "Your games"),
+    h("p", { class: "lede" }, "Whose games should this show? Paste your Steam profile link (the one with the long number, ",
+      h("code", {}, "steamcommunity.com/profiles/7656…"), ") or your Deadlock account id."),
+    h("p", { class: "small muted" }, "It stays in this browser. Your games are downloaded from deadlock-api.com the first time you open them",
+      me.lite ? " and kept in a small cache." : "."),
+    form, error);
 }

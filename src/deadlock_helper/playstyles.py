@@ -81,6 +81,56 @@ class HeroStyles:
         return x
 
 
+    def to_json(self) -> dict[str, Any]:
+        """The fitted model as plain numbers (StyleModel reads it back), plus what the pages show."""
+        def centers(km: Any) -> list[list[float]] | None:
+            return km.cluster_centers_.tolist() if km is not None else None
+
+        return {
+            "hero_id": self.hero_id, "games": self.games, "silhouette": self.silhouette, "styles": self.styles,
+            "families": self.families, "item_ids": self.item_ids, "medians": self.medians, "item_weight": self.item_weight,
+            "scaler": None if self.scaler is None else {"mean": self.scaler.mean_.tolist(), "scale": self.scaler.scale_.tolist()},
+            "pca": None if self.pca is None else {"mean": self.pca.mean_.tolist(), "components": self.pca.components_.tolist()},
+            "families_km": centers(self.kmeans),
+            "variants_km": {str(c): centers(km) for c, km in self.sub_models.items()},
+            "leaves": [[c, v, i] for (c, v), i in self.leaf_index.items()],
+        }
+
+
+class StyleModel:
+    """HeroStyles read back from to_json(): assigns a game to a style with numpy alone (same
+    scaling, projection and nearest-centre rule as the fitted scikit-learn models)."""
+
+    labels = None  # no training rows in a summary pack
+
+    def __init__(self, d: dict[str, Any]):
+        self.hero_id, self.games, self.silhouette = d["hero_id"], d["games"], d.get("silhouette")
+        self.styles, self.families = d["styles"], d.get("families", [])
+        self.item_ids = [int(i) for i in d.get("item_ids", [])]
+        self.medians = d.get("medians", {})
+        self.item_weight = d.get("item_weight", 1.0)
+        sc, pca = d.get("scaler"), d.get("pca")
+        self._mean, self._scale = (np.array(sc["mean"]), np.array(sc["scale"])) if sc else (None, None)
+        self._pca_mean, self._components = (np.array(pca["mean"]), np.array(pca["components"])) if pca else (None, None)
+        self._families = np.array(d["families_km"]) if d.get("families_km") else None
+        self._variants = {int(c): (np.array(v) if v else None) for c, v in (d.get("variants_km") or {}).items()}
+        self.leaf_index = {(int(c), int(v)): int(i) for c, v, i in d.get("leaves", [])}
+
+    def assign(self, features: dict[str, Any], bought: dict[int, int]) -> int:
+        if self._components is None or not self.leaf_index:
+            return 0
+        num = np.array([_num(features.get(c), self.medians.get(c, 0.0)) for c in STYLE_NUMERIC])
+        items = np.array([1.0 if bought.get(i, 10**9) <= ITEM_HORIZON_S else 0.0 for i in self.item_ids])
+        x = (np.concatenate([num, items]) if self.item_ids else num) - self._mean
+        x = x / self._scale
+        x[len(STYLE_NUMERIC):] *= self.item_weight
+        z = (x - self._pca_mean) @ self._components.T
+        family = int(np.argmin(((self._families - z) ** 2).sum(axis=1))) if self._families is not None else 0
+        sub = self._variants.get(family)
+        variant = int(np.argmin(((sub - z) ** 2).sum(axis=1))) if sub is not None else 0
+        return self.leaf_index.get((family, variant), 0)
+
+
 def _num(v: Any, default: float) -> float:
     return default if v is None or (isinstance(v, float) and np.isnan(v)) else float(v)
 
@@ -171,7 +221,7 @@ def fit_hero_styles(
         centroid_dist[members] = np.linalg.norm(z[members] - z[members].mean(axis=0), axis=1)
     hs.labels = labels
     feats = feats.with_columns(style=pl.Series(labels), family=pl.Series(family_labels), centroid_dist=pl.Series(centroid_dist))
-    item_name = lambda i: (item_meta.get(i) or {}).get("name") or str(i)  # noqa: E731
+    item_name = lambda i: (item_meta.get(i) or {}).get("name") or str(i)
 
     families = []
     for c in range(n_families):
@@ -191,7 +241,7 @@ def fit_hero_styles(
             d.update(index=i, family_index=c)
             variants.append(d)
         families.append({"index": c, **fam_desc, "variants": variants})
-    _name_styles(families)
+    _name_styles(families, item_name)
     for fam in families:
         _name_variants(fam["variants"], item_name, fam["name"])
         for v in fam["variants"]:
@@ -240,6 +290,7 @@ def _name_variants(variants: list[dict[str, Any]], item_name, family_name: str =
             extra = item_name(v["signature"][0]["item_id"])
             if extra not in v["variant"]:
                 v["variant"] = f"{v['variant']}, with {extra}"
+    _split_by_items(variants, "variant", item_name)
     counts = Counter(v["variant"] for v in variants)
     for i, v in enumerate(sorted(variants, key=lambda v: -v["share"])):
         if counts[v["variant"]] > 1:
@@ -317,7 +368,7 @@ def _describe(members, bought_df, hero_rates, hero_n, item_meta, ability_names, 
     }
 
 
-def _name_styles(styles: list[dict[str, Any]]) -> None:
+def _name_styles(styles: list[dict[str, Any]], item_name) -> None:
     for s in styles:
         parts = [SPEND_LABEL.get(s["lean"], "Standard")]
         if s["jungle_delta"] >= 0.04:
@@ -327,11 +378,45 @@ def _name_styles(styles: list[dict[str, Any]]) -> None:
         elif s["roam_delta"] <= -0.05 and s["jungle_delta"] <= 0:
             parts.append("stays in lane")
         s["name"] = ", ".join(parts)
+    # ability focus only helps when it differs among the styles sharing a name
+    focus_of = Counter((s["name"], s["ability_focus"]["name"]) for s in styles)
     counts = Counter(s["name"] for s in styles)
     for s in styles:
-        if counts[s["name"]] > 1 and s["ability_focus"]["name"]:
-            s["name"] += f", {s['ability_focus']['name']} first"
+        f = s["ability_focus"]["name"]
+        if counts[s["name"]] > 1 and f and focus_of[(s["name"], f)] < counts[s["name"]]:
+            s["name"] += f", {f} first"
+    _split_by_items(styles, "name", item_name)
     counts = Counter(s["name"] for s in styles)
     for i, s in enumerate(sorted(styles, key=lambda s: -s["share"])):
         if counts[s["name"]] > 1:
             s["name"] += f" ({'ABCD'[i]})"
+
+
+MIN_CORE_GAP = 0.15  # an item tells two same-named styles apart when one buys it 15+ points more often
+
+
+def _split_by_items(styles: list[dict[str, Any]], key: str, item_name) -> None:
+    """Styles that still share a name get the item that sets each apart from the others with that name:
+    a signature item the others lack, else the core item with the biggest buy-rate gap. Letters only as a last resort."""
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for s in styles:
+        groups.setdefault(s[key], []).append(s)
+    for same in groups.values():
+        if len(same) < 2:
+            continue
+        core = [{i["item_id"]: i["rate"] for ph in s["core"].values() for i in ph} for s in same]
+        picks: list[int | None] = []
+        for j, s in enumerate(same):
+            others_sig = {x["item_id"] for o in same if o is not s for x in o["signature"]}
+            pick = next((x["item_id"] for x in s["signature"] if x["item_id"] not in others_sig), None)
+            if pick is None:
+                gaps = {i: r - max(c.get(i, 0.0) for k, c in enumerate(core) if k != j) for i, r in core[j].items()}
+                best = max(gaps, key=gaps.get, default=None)
+                pick = best if best is not None and gaps[best] >= MIN_CORE_GAP else None
+            picks.append(pick)
+        named = [x for x in picks if x is not None]
+        if picks.count(None) > 1 or len(set(named)) < len(named):
+            continue  # can't tell them all apart by items: letters
+        for s, pick in zip(same, picks):  # one style may stay plain if all the others got an item
+            if pick is not None:
+                s[key] = f"with {item_name(pick)}" if s[key] == "core" else f"{s[key]}, with {item_name(pick)}"

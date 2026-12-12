@@ -369,6 +369,7 @@ def player_features(
         r["healing_per_min"] = (final.get("player_healing") or 0) / minutes
         shots = (final.get("shots_hit") or 0) + (final.get("shots_missed") or 0)
         r["accuracy"] = (final.get("shots_hit") or 0) / shots if shots else None
+        r.update(shot_measures(final, duration))
         hb = final.get("hero_bullets_hit") or 0
         r["headshot_rate"] = (final.get("hero_bullets_hit_crit") or 0) / hb if hb else None
         r["kill_participation"] = ((p.get("kills") or 0) + (p.get("assists") or 0)) / team_kills[team] if team_kills[team] else None
@@ -433,6 +434,38 @@ def player_features(
     return pl.DataFrame(rows, schema=FEATURE_SCHEMA, strict=False)
 
 
+SHOT_COLUMNS = ("hero_hits_per_min", "other_hits_per_min", "misses_per_min")
+
+# Stacks some heroes build on one of their own abilities over a game (Vindicta's Assassinate, Grey Talon's
+# Guided Owl, Bebop's Sticky Bomb, Drifter's Bloodscent, Mina's Nox Nostra, ...): the game reports them per
+# player as ability_stats. Item stacks (Trophy Collector, Glass Cannon) are left out.
+STACK_SCHEMA: dict[str, Any] = {"match_id": pl.UInt64, "player_slot": pl.UInt8, "stack_ability_id": pl.UInt32, "ability_stacks": pl.Float64}
+
+
+def hero_stacks_table(match_id: int, info: dict[str, Any], hero_abilities: dict[int, list[int]]) -> pl.DataFrame:
+    rows = []
+    for p in info.get("players") or []:
+        own = {a for a in hero_abilities.get(p.get("hero_id"), []) if a}
+        stat = next((a for a in p.get("ability_stats") or [] if a.get("ability_id") in own), None)
+        if stat is not None and p.get("player_slot") is not None:
+            rows.append({"match_id": match_id, "player_slot": p["player_slot"], "stack_ability_id": stat["ability_id"],
+                         "ability_stacks": float(stat.get("ability_value") or 0)})
+    return pl.DataFrame(rows, schema=STACK_SCHEMA)
+
+
+def shot_measures(final: dict[str, Any], duration_s: float) -> dict[str, float | None]:
+    """Shots split by what they hit, per minute of the game. The game counts hits on heroes apart from
+    all hits, but not misses: a miss can't be tied to a target, so overall accuracy mixes aim with what
+    you shoot at (troopers, camps and objectives are big targets that rarely miss)."""
+    hit, missed, hero = final.get("shots_hit"), final.get("shots_missed"), final.get("hero_bullets_hit")
+    if hit is None or missed is None:
+        return dict.fromkeys(SHOT_COLUMNS)
+    minutes = max(duration_s / 60, 1)
+    hero = min(hero or 0, hit)
+    return {"hero_hits_per_min": hero / minutes, "other_hits_per_min": (hit - hero) / minutes,
+            "misses_per_min": missed / minutes}
+
+
 def _share(df: pl.DataFrame, stat: str, kind: str) -> float | None:
     sub = df.filter((pl.col("stat") == stat) & pl.col("source_kind").is_in(["bullet", "ability", "melee", "item"]))
     total = sub["value"].sum()
@@ -487,6 +520,7 @@ FEATURE_SCHEMA: dict[str, Any] = {
     "unspent_at_death": _F,
     "hero_damage_per_min": _F, "damage_taken_per_min": _F, "healing_per_min": _F, "accuracy": _F,
     "headshot_rate": _F, "kill_participation": _F,
+    **dict.fromkeys(SHOT_COLUMNS, _F),
     "bullet_share_dealt": _F, "bullet_share_taken": _F, "bullet_share_lethal": _F,
     **{f"{k}_{ph}": _F for ph in ("0_10", "10_20", "20_plus") for k in ("own_lane", "other_lane", "jungle", "base")},
     "camp_s_0_10": pl.Int32, "left_lane_s": pl.Int32, "enemy_half_10_20": _F,

@@ -42,7 +42,7 @@ from .tooltips import ability_tooltip, item_tooltip
 from .userdata import ensure_built, has_local, save_local, scan_mine
 
 WEB_DIR = Path(__file__).parent / "web"
-REVIEW_FORMAT = 27  # bump when review/playstyle logic changes so cached reviews are rebuilt
+REVIEW_FORMAT = 28  # bump when review/playstyle logic changes so cached reviews are rebuilt
 
 
 def _json(obj: Any) -> Response:
@@ -662,7 +662,8 @@ def create_app(paths: Paths, local_only: bool = False) -> FastAPI:
     def cached_grade(match_id: int, account_id: int) -> dict[str, Any] | None:
         """The last grade computed for this game, from its cached review of any data version: the daily
         refresh changes the benchmark (and so the cache key) but barely moves a grade, so a game keeps its
-        letter until it's reviewed again. No downloads."""
+        letter until it's reviewed again. A grade from an older formula (grades.GRADE_VERSION) is dropped:
+        the game is graded again when it's next reviewed. No downloads."""
         f = patterns.review_cache_path(paths, match_id, account_id)
         if not f.exists():
             return None
@@ -670,10 +671,10 @@ def create_app(paths: Paths, local_only: bool = False) -> FastAPI:
             g = json.loads(f.read_text())["review"].get("grade")
         except (ValueError, KeyError, AttributeError):
             return None
-        if not g:
-            return None
-        from .grades import letter
+        from .grades import GRADE_VERSION, letter
 
+        if not g or g.get("v") != GRADE_VERSION:
+            return None
         return {"letter": letter(g["pct"]) if g.get("pct") is not None else g["letter"], "award": g["award"],
                 "place": g["place"], "of": g["of"], "pct": g.get("pct")}
 

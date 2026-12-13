@@ -82,7 +82,9 @@ function mini(m, ts, selected, meta) {
   const vals = ts.map((t) => t.measures[m.key]).filter((x) => x != null);
   if (!vals.length) return null;
   let lo = Math.min(...vals), hi = Math.max(...vals);
-  if (hi === lo) { lo -= Math.abs(lo) * 0.05 || 1; hi += Math.abs(hi) * 0.05 || 1; }
+  // the scale spans at least ±15% around the middle: a flat measure (deaths 5 or 6) shouldn't look like a cliff
+  const mid = (lo + hi) / 2, half = Math.max((hi - lo) / 2, Math.abs(mid) * 0.15 || 1);
+  lo = mid - half; hi = mid + half;
   const x = (i) => PX + (i / Math.max(ts.length - 1, 1)) * (W - 2 * PX);
   const y = (val) => PT + (1 - (val - lo) / (hi - lo)) * (H - PT - PB);
   const pts = ts.map((t, i) => ({ t, i, val: t.measures[m.key] })).filter((p) => p.val != null);

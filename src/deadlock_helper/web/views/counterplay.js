@@ -116,12 +116,11 @@ function heroMeasure(key, v) {
   return String(v);
 }
 
-function threatRow(meta, t, openItem) {
+function threatRow(meta, t, openItem, max) {
   const sig = t.signals ?? { items: [], heroes: [] };
   const strong = t.diff != null && t.diff > 0.02 && t.z > 2;
   const items = (t.items ?? []).filter((i) => i.rises).slice(0, 4);
   const flat = (t.items ?? []).filter((i) => !i.rises);
-  const max = Math.max(0.005, ...items.map((i) => i.diff));
   return h("article", { class: "threat-vs" },
     h("div", { class: "vs-threat" },
       h("h3", {}, t.label),
@@ -278,6 +277,8 @@ export async function renderCounters(view, params) {
     if (!buyVsBuy.contains(document.activeElement)) buyVsBuy.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" });
   }
 
+  // one scale for every card's bars, so +3 is the same length everywhere (per-card scales made +3.5 and +10.3 look equal)
+  const barMax = Math.max(0.005, ...cp.threats.flatMap((t) => (t.items ?? []).filter((i) => i.rises).map((i) => i.diff)));
   const heroSel = h("select", { "aria-label": "Hero", onchange: (e) => {
     const p = new URLSearchParams(params); e.target.value ? p.set("hero", e.target.value) : p.delete("hero");
     if (item != null) p.set("item", item); location.hash = `#/counters?${p}`;
@@ -300,7 +301,7 @@ export async function renderCounters(view, params) {
     h("section", { class: "window" },
       h("header", { class: "window-title" }, h("h2", {}, "Enemy brings, you answer"),
         h("small", {}, hero != null ? `${heroName(meta, hero)} players where there are enough games` : "Players in high-level games, all heroes")),
-      h("div", { class: "window-body vs-list" }, cp.threats.map((t) => threatRow(meta, t, openItem)),
+      h("div", { class: "window-body vs-list" }, cp.threats.map((t) => threatRow(meta, t, openItem, barMax)),
         h("p", { class: "small muted" }, "High = the top quarter of games for that threat. The items and heroes listed with a threat show up on the enemy team more often when it’s high. Click an item to see what gets bought against it. ",
           "Buying the answer also lowers the measured threat, so these gaps understate how much players react."))),
     buyVsBuy);

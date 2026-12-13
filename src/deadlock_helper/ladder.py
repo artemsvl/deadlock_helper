@@ -86,10 +86,10 @@ def _fetch_tier(hero_id: int | None, tier: int, since: datetime | None) -> dict[
     if since is not None:
         params["min_unix_timestamp"] = int(since.timestamp())
     try:
-        data = get_json_sync(f"/v1/analytics/player-stats/metrics?{urlencode(params)}")
-    except APIError:
+        data = get_json_sync(f"/v1/analytics/player-stats/metrics?{urlencode(params)}", timeout=20)
+    except (APIError, httpx.HTTPError, ValueError):  # a slow or failing API leaves the tier out, not the page
         return None
-    return {k: data[k] for k in MEASURES if isinstance(data.get(k), dict)} or None
+    return {k: data[k] for k in MEASURES if isinstance(data.get(k), dict)}  # {} = no games at this tier
 
 
 def load_ladder(paths: Paths, hero_id: int | None, since: datetime | None) -> dict[int, dict[str, Any]]:
@@ -98,12 +98,18 @@ def load_ladder(paths: Paths, hero_id: int | None, since: datetime | None) -> di
     f = paths.root / "cache" / "ladder" / f"{key}.json"
     if f.exists() and time.time() - f.stat().st_mtime < MAX_AGE_S:
         return {int(k): v for k, v in json.loads(f.read_text()).items()}
+    from concurrent.futures import ThreadPoolExecutor
+
     out = {}
-    for tier in TIERS:
-        d = _fetch_tier(hero_id, tier, since)
-        if d:
+    failed = False
+    with ThreadPoolExecutor(max_workers=4) as pool:  # one slow tier no longer holds up the other ten
+        fetched = list(pool.map(lambda t: (t, _fetch_tier(hero_id, t, since)), TIERS))
+    for tier, d in fetched:
+        if d is None:
+            failed = True
+        elif d:
             out[tier] = d
-    if out:
+    if out and not failed:  # a partial answer isn't kept: the next visit asks again
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text(json.dumps(out))
     return out

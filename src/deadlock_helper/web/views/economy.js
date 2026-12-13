@@ -13,7 +13,7 @@ const GROUPS = [
   ["other", "Denies and other", "#a39327"],
 ];
 
-export function economyWindow(econ, { tierName = null, title = "Where your souls at 10:00 came from", note = null } = {}) {
+export function economyWindow(econ, { tierName = null, title = "Where the souls you earned by 10:00 came from", note = null } = {}) {
   if (!econ?.you) return null;
   const rows = [["You", econ.you, true], ["Your level", econ.level], [tierName ?? "Next tier", tierName ? econ.tier : null], ["Top players", econ.top]]
     .filter(([, v]) => v);
@@ -52,5 +52,6 @@ export function economyWindow(econ, { tierName = null, title = "Where your souls
         fact("Trooper souls from secured orbs", "orb_share", (x) => pct(x)),
         fact("Troopers missed by 10:00", "missed", (x) => Math.round(x).toString(), true),
         fact("Souls lost on death by 10:00", "lost", (x) => souls(x), true)),
-      note ? h("p", { class: "small muted", style: { marginTop: "0.8rem" } }, note) : null));
+      h("p", { class: "small muted", style: { marginTop: "0.8rem" } }, note ? `${note} ` : "",
+        "Souls earned only: \"souls at 10:00\" elsewhere is net worth, which also counts the 600 every player starts with and a few small sources.")));
 }

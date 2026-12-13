@@ -1,5 +1,5 @@
 // Home: your recent games, what keeps happening across them, and a training plan.
-import { api, claudeBlock, clock, fmtValue, getMe, getMeta, h, heroName, heroVars, nameArt, ordinal, parseAccount, post, setStoredAccount, soulsTag, stamp, storedAccount, tabs } from "../ui.js";
+import { api, claudeBlock, clock, fmtValue, getMe, getMeta, h, heroName, heroVars, nameArt, ordinal, parseAccount, post, setStoredAccount, soulsTag, stamp, storedAccount, tabs, track } from "../ui.js";
 import { renderBadges } from "./badges.js";
 import { economyWindow } from "./economy.js";
 import { renderHeatmap } from "./heatmap.js";
@@ -96,7 +96,7 @@ export async function renderMe(view, accountId, params) {
       for (const el of gamesSection.querySelectorAll(".tk-nograde")) { el.textContent = "…"; el.dataset.tip = "Grading this game…"; }
       const gq = new URLSearchParams({ limit: "25" });
       if (heroFilter) gq.set("hero_id", heroFilter);
-      api(`/api/players/${account}/grades?${gq}`).then(({ grades }) => {
+      track(api(`/api/players/${account}/grades?${gq}`), `grades for ${missing.length} game${missing.length === 1 ? "" : "s"}`).then(({ grades }) => {
         for (const m of shown.slice(0, 25)) if (!m.grade && grades[String(m.match_id)]) m.grade = grades[String(m.match_id)];
         gamesSection.querySelector(".tickets")?.replaceChildren(...shown.slice(0, 25).map((m) => ticket(meta, m, account)));
       }).catch(() => {
@@ -132,12 +132,12 @@ export async function renderMe(view, accountId, params) {
   // overview: the record over the chosen window first (match history, fast), then the patterns
   // from the reviewed games (each one downloaded and compared with top players, slower)
   const barSlot = h("div", {}, windowBar(win, (w) => overviewHref(heroFilter, w), null, null));
-  const recordSlot = h("div", {}, h("p", { class: "loading", style: { padding: "1rem 0" } }, "Counting your games…"));
+  // sections arrive in any order; the single analysis pill (ui.js track) lists the ones still coming
+  const recordSlot = h("div", {});
   const focusSlot = h("div", {});
   const profileSlot = h("div", {});
   const statsSlot = h("div", {});
-  const patternsSlot = h("div", {}, h("p", { class: "loading", style: { padding: "1rem 0" } },
-    "Reading your games and comparing them with top players. Games you haven't opened before are downloaded first…"));
+  const patternsSlot = h("div", {});
   const bestsSlot = h("div", {});
   const planSlot = h("div", {});
   view.replaceChildren(banner, tabBar, h("div", { class: "ov-page" }, barSlot, recordSlot, focusSlot, profileSlot, statsSlot, patternsSlot, bestsSlot, planSlot));
@@ -150,7 +150,7 @@ export async function renderMe(view, accountId, params) {
 
   const oq = new URLSearchParams({ window: win });
   if (heroFilter) oq.set("hero_id", heroFilter);
-  api(`/api/players/${account}/overview?${oq}`)
+  track(api(`/api/players/${account}/overview?${oq}`), "your record and averages")
     .then((o) => {
       const title = `${windowLabel(win, o.patch_since)}${heroFilter ? ` on ${heroName(meta, heroFilter)}` : ""}`;
       barSlot.replaceChildren(windowBar(win, (w) => overviewHref(heroFilter, w), o.patch_since, o.totals?.games ?? 0));
@@ -162,7 +162,7 @@ export async function renderMe(view, accountId, params) {
       if (ungraded && o.games.length <= 100) {
         const gq = new URLSearchParams({ limit: String(o.games.length) });
         if (heroFilter) gq.set("hero_id", heroFilter);
-        api(`/api/players/${account}/grades?${gq}`).then(({ grades }) => { ov.grades = { ...(ov.grades ?? {}), ...grades }; renderRecord(); }).catch(() => {});
+        track(api(`/api/players/${account}/grades?${gq}`), `grades for ${ungraded} game${ungraded === 1 ? "" : "s"}`).then(({ grades }) => { ov.grades = { ...(ov.grades ?? {}), ...grades }; renderRecord(); }).catch(() => {});
       }
       renderStats();
       bestsSlot.replaceChildren(...[personalBests(meta, o, account)].filter(Boolean));
@@ -171,7 +171,7 @@ export async function renderMe(view, accountId, params) {
 
   const q = new URLSearchParams({ limit: "40", window: win });
   if (heroFilter) q.set("hero_id", heroFilter);
-  api(`/api/players/${account}/patterns?${q}`)
+  track(api(`/api/players/${account}/patterns?${q}`), "patterns, deaths, souls and lanes: your recent games are downloaded and reviewed first")
     .then((p) => {
       const { focus, profile, rest, plan } = patternsView(p, account, q, meta);
       focusSlot.replaceChildren(...(focus ? [focus] : []));

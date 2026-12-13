@@ -210,7 +210,7 @@ function planView(meta, plan, patterns, enemies, lane = [], styleParam = null) {
         `${pct(chosen.games / plan.games)} of games, ${pct(chosen.win_rate)} won overall `, rateRange(chosen.win_rate_ci, chosen.games),
         enemies.length ? `, ${edgeText(chosen.edge)} against this team` : "",
         chosen.ability_focus?.name ? `. Most ability points into ${chosen.ability_focus.name}.` : "."),
-      phase("Early", core.early), phase("Mid", core.mid), phase("Late", core.late));
+      ...[phase("Early", core.early), phase("Mid", core.mid), phase("Late", core.late)].filter(Boolean));
     numbers.replaceChildren(...(chosen.plan ? [numbersWindow(chosen, plan)] : []));
     builds.replaceChildren(...buildsWindow(meta, chosen, plan, enemies));
   };

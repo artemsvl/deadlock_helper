@@ -160,20 +160,49 @@ What top players actually do (this dataset):
 
 Per-game letter grades (S, A+ … C-, D, F; `grades.py`; explained to players on the About page).
 
-- **Method.** Every measure becomes a percentile among benchmark games on the same hero (oriented so higher
-  is better), measures are averaged into five equally weighted categories (laning, farming, fighting,
-  staying alive, objectives), and the result is compared with the other players of the same game: 60%
-  against the lobby average, 40% against the own team's average. The score's percentile among all
-  benchmark games gives the letter by fixed cut-offs: S the top 5%, A+ 90–95th percentile, A 83–90, A- 75–83,
-  B+ 63–75, B 42–63 (the median game), B- 32–42, C+ 24–32, C 17–24, C- 11–17, D 5–11, F the bottom 5%. S and
-  F carry no plus or minus: they are the rare ends of the scale. Winning is not an input; the best player of
-  each team is marked (MVP on the winners, ACE on the losers) as an award outside the grade.
-- **Validation** (held-out games, 2026-12): a formula fitted to winning reached AUC 0.91 for the result
-  but only 0.2 consistency between halves of the same player's games (KDA: 0.89 / 0.34); comparing only
-  within the team gave AUC 0.51 and half the top grades to losses. Win rate in other games could not be
-  used as a skill target: matchmaking keeps it near 50% within a rank. The chosen 60/40 mix: AUC 0.75,
-  consistency 0.67, 15% of the top-10% grades in losses, hero medians between the 48.5th and 52.5th
-  percentile. It agrees with the game's own MVP pick (Spearman 0.44 on the top 3).
+- **Method.** Every measure is set against benchmark games on the same hero (oriented so higher is better):
+  players see its percentile, the score uses a robust z-score ((value − hero median) / spread, spread =
+  max(IQR / 1.349, (q90 − q10) / 2.563), capped at ±3; measures with no spread on a hero are dropped for it;
+  structure and mid-boss presence z-scores are scaled by n / (n + 3), n = events taken). Fighting uses hero
+  damage plus ally healing and barriers per minute as one measure (as the game's MVP score does) and kills
+  per 10 minutes. A measure without data in a game (no mid-boss taken; "Unspent Gold Minutes", which Valve's
+  match data left out for most games of 2–22 Nov 2026) is dropped from its category, not set to average.
+  Measures are averaged into five categories, weighted fighting 39%, farming 23%, objectives 15%, laning
+  14%, staying alive 9%. The result is compared with the other players of the same game: 60% against the
+  lobby average, 40% against the own team's average; players who left get no grade and are left out of both
+  averages. The score's percentile among benchmark games on the same hero (all heroes' below 300 games)
+  gives the letter by fixed cut-offs: S the top 5%, A+ 90–95th percentile, A 83–90, A- 75–83, B+ 63–75,
+  B 42–63 (the median game), B- 32–42, C+ 24–32, C 17–24, C- 11–17, D 5–11, F the bottom 5%. S and F carry
+  no plus or minus: they are the rare ends of the scale. Winning is not an input; the best player of each
+  team is marked (MVP on the winners, ACE on the losers) as an award outside the grade.
+- **Validation, first version** (held-out games, 2026-12): a formula fitted to winning reached AUC 0.91 for
+  the result but only 0.2 consistency between halves of the same player's games (KDA: 0.89 / 0.34);
+  comparing only within the team gave AUC 0.51 and half the top grades to losses. Win rate in other games
+  could not be used as a skill target: matchmaking keeps it near 50% within a rank. Hence the 60/40 mix.
+- **Validation, version 2** (2026-12-13, 25,039 games since the patch, leaver games aside; consistency over
+  the 3,326 players with 20+ games). Skill target that doesn't use the result: within one game, the
+  Spearman correlation between players' ranks and their scores, over the 2,650 games whose ranks spread at
+  least 5 badge steps. With equal weights the categories' real share of the score's spread was farming 26%,
+  staying alive 25%, objectives 19%, laning 17%, fighting 12% (fighting averages six measures, so it varies
+  least), while their rank correlations were fighting 0.30, farming 0.22, objectives 0.14, laning 0.13,
+  staying alive 0.11. A least-squares fit of the rank to the five categories (half the games, tested on the
+  other half) gave fighting .58, farming .27, objectives .09, laning .06, staying alive 0; the weights used
+  are halfway between that and equal. Old → new: rank correlation 0.27 → 0.31 (KDA 0.13), consistency
+  0.78 → 0.80, AUC for the result 0.74 → 0.73, top-10% grades in losses 16% → 18%, our MVP = the game's MVP
+  in 71% → 74% of 3,837 games. One score scale for all heroes gave 7–12% top-10% grades per hero (Solomon
+  least, Haze most; it follows how much a hero's scores spread, r 0.83); per-hero scales make it 10% on
+  every hero in the benchmark. Leavers (3.6% of games) used to get a grade (40% D/F) and lift the others,
+  the other team most.
+- **Version 3** (same day, after a player's game that read wrong: 6/7/4 with as many kills as the rest of
+  the team, graded 11th of 12, while the game's MVP put them 3rd). Three defects: (1) percentiles against the
+  high-level benchmark put the whole low-rank lobby at the 0–2nd percentile in farm and laning, so real
+  differences vanished and rank-independent measures (denies, power-ups, presence) decided; (2) a hero that
+  almost never heals sat at the 99th healing percentile for 44 healing a minute; (3) presence shares on 1–5
+  structures swung whole categories. Robust z-scores, damage+healing as one measure, evidence scaling and
+  kills per 10 minutes (weights refit the same way: influence halfway between equal and the rank fit) gave,
+  version 2 → 3: rank correlation 0.31 → 0.32 (low-rank lobbies 0.29 → 0.31), consistency 0.80 → 0.81, AUC
+  0.73 → 0.71, top-10% grades in losses 18% → 19%, our MVP = the game's MVP 74% → 77%, the game's top 3 in
+  ours 66% → 68%. That game: 6th of 12, 2nd on the team (the game's MVP rank: 3rd).
 - **Sources for the design.** Deadlock's MVP score as reverse-engineered by the community (z-scores per
   hero, no win term; https://github.com/Maxalon/DeadlockAnalytics), Riot's champion-and-role percentile
   grades, HLTV's equal-weight components; the common complaints (supports undervalued, unexplained

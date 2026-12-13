@@ -138,6 +138,22 @@ main { padding: clamp(1.25rem, 3vw, 2.5rem) clamp(1rem, 4vw, 3rem) 4rem; max-wid
 .back:hover { color: var(--bone); }
 .back::before { content: "\2190\00a0"; }
 .loading, .empty, .error { color: var(--bone-2); padding: 3rem 0; max-width: 60ch; }
+/* still being worked out: a spinning diamond (the grade emblem's shape); one per page, in the analysis pill */
+.spin { display: inline-block; flex: none; width: 0.85em; height: 0.85em; border: 2px solid var(--bone-3); border-top-color: var(--stamp); border-right-color: var(--bone); border-radius: 22%; vertical-align: -0.1em; animation: spin-diamond 1.1s cubic-bezier(.6, .1, .4, .9) infinite; }
+@keyframes spin-diamond { from { transform: rotate(45deg); } to { transform: rotate(405deg); } }
+.task-pill { position: fixed; z-index: 50; right: calc(1rem + env(safe-area-inset-right, 0px)); bottom: calc(1rem + env(safe-area-inset-bottom, 0px)); max-width: min(22rem, calc(100vw - 2rem));
+  display: grid; gap: 0.35rem; padding: 0.75rem 1rem; border-radius: 8px; background: var(--soot-2); border: 1px solid var(--rule-strong); box-shadow: 0 14px 30px #000a; font-size: var(--fs-s); color: var(--bone-2); }
+.task-pill[hidden] { display: none; }  /* the display rule above would otherwise beat [hidden] */
+.task-head { display: flex; gap: 0.7rem; align-items: center; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.task-head .spin { width: 1.1rem; height: 1.1rem; }
+.task-head b { font-family: var(--font-display); color: var(--bone); letter-spacing: 0.03em; }
+.task-head .chev { margin-left: auto; padding-left: 0.4rem; color: var(--bone-2); font-size: 0.8rem; line-height: 1; }
+.task-head:hover b { color: var(--builds-light); }
+.task-body { display: grid; gap: 0.15rem; min-width: 0; padding-left: 1.8rem; }
+.task-pill.collapsed { padding: 0.35rem 0.7rem; border-radius: 999px; font-size: var(--fs-xs); box-shadow: 0 8px 18px #0008; }
+.task-pill.collapsed .task-head { gap: 0.5rem; }
+.task-pill ul { margin: 0.1rem 0 0; padding-left: 1rem; display: grid; gap: 0.1rem; }
+@media (prefers-reduced-motion: reduce) { .spin { animation-duration: 3s; } }
 .error { color: #f2a07f; }
 code { color: var(--bone); background: var(--soot-3); padding: 0.05rem 0.35rem; border-radius: 3px; font-size: 0.92em; }
 .footnote { margin-top: 3rem; color: var(--bone-3); font-size: var(--fs-xs); }
@@ -743,6 +759,8 @@ h4.mini { font-family: var(--font-display); text-transform: uppercase; letter-sp
 @media (max-width: 640px) {
   .topbar { flex-wrap: wrap; gap: 0.6rem; }
   .mainnav { width: 100%; overflow-x: auto; scrollbar-width: none; margin: 0 -0.3rem; }
+  /* more sections off to the right: fade the edge so the row reads as scrollable */
+  .mainnav, .tabs { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 2.5rem), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 2.5rem), transparent); }
   .mainnav { gap: 0.1rem; }
   .mainnav a { padding: 0.3rem 0.55rem; font-size: var(--fs-s); }
   .plan-layout { padding: 0; }
@@ -1728,7 +1746,7 @@ svg [aria-label="tip"] text { fill: var(--bone); }
 .ov-kpi { padding: 0 1rem; border-left: 1px solid #ffffff1a; min-width: 0; }
 .ov-kpi:first-child { padding-left: 0; border-left: 0; }
 .ov-kpi b { display: block; font-family: var(--font-display); font-weight: 700; font-size: 1.45rem; color: var(--bone); white-space: nowrap; }
-.ov-kpi > span { display: block; color: var(--bone-2); font-size: 0.85rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ov-kpi > span { display: block; color: var(--bone-2); font-size: 0.85rem; line-height: 1.25; overflow-wrap: anywhere; }
 /* the cards: 280x380 art shown at most 176 px wide, so it stays sharp */
 .ov-cards { position: relative; width: 190px; height: 250px; }
 .ov-cards img { position: absolute; top: 0; left: 50%; width: 176px; height: 239px; margin-left: -88px; object-fit: cover; border-radius: 8px;
@@ -1771,7 +1789,7 @@ svg [aria-label="tip"] text { fill: var(--bone); }
 .ov-skills { padding: 0.6rem 1.5rem 1rem; }
 .ov-skill-head, .ov-skill > summary { display: grid; grid-template-columns: 10.5rem minmax(0, 1fr) 8rem 7.5rem; gap: 1.2rem; align-items: center; }
 .ov-skill-head { padding: 0.5rem 0 0.4rem; font-size: var(--fs-xs); color: var(--bone-3); }
-.ov-skill-head .axis-labels { display: flex; justify-content: space-between; }
+.ov-skill-head .axis-labels { display: flex; justify-content: space-between; gap: 0.6rem; }
 .ov-skill { border-top: 1px solid var(--ov-line); }
 .ov-skill > summary { list-style: none; cursor: pointer; padding: 0.85rem 0; }
 .ov-skill > summary::-webkit-details-marker { display: none; }
@@ -2091,6 +2109,7 @@ span.gr-badge > b sup { font-size: 0.55em; margin-left: 0.02em; vertical-align: 
 .gr-cat > summary::-webkit-details-marker { display: none; }
 .gr-cat > summary:hover .nm { color: var(--builds-light); }
 .gr-cat .nm { font-family: var(--font-display); font-weight: 600; color: var(--bone); }
+.gr-cat .nm .gr-w { display: block; margin-top: 0.05rem; font-family: var(--font-ui); font-weight: 400; font-size: var(--fs-xs); color: var(--bone-3); }
 .gr-cat > summary > b { text-align: right; font-family: var(--font-display); color: var(--bone); }
 .gr-track { position: relative; height: 12px; border-radius: 6px; background: #2b2926; }
 .gr-track .fill { position: absolute; left: 0; top: 2px; bottom: 2px; border-radius: 4px; background: var(--bone-2); }

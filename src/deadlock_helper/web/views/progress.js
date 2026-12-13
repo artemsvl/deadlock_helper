@@ -142,10 +142,17 @@ function gradeChart(Plot, meta, games, account, width) {
   const avg = rows.reduce((a, d) => a + d.grade.pct, 0) / rows.length;
   const last5 = median(rows.slice(-WINDOW).map((d) => d.grade.pct)), prev5 = median(rows.slice(-2 * WINDOW, -WINDOW).map((d) => d.grade.pct));
   const tickEvery = Math.max(1, Math.ceil(n / 8));
+  const seen = new Set();  // one tick per calendar day: several games a day repeated the date
+  const dayTicks = rows.filter((d) => (d.i - 1) % tickEvery === 0).map((d) => d.i).filter((i) => {
+    const day = games[i - 1] ? shortDate(games[i - 1].start_time) : "";
+    if (seen.has(day)) return false;
+    seen.add(day);
+    return true;
+  });
   const chart = Plot.plot({
     width, height: 300, marginLeft: 34, marginRight: 16, marginTop: 12, marginBottom: 28,
     style: plotStyle(),
-    x: { domain: [0.5, n + 0.5], label: null, ticks: rows.filter((d) => (d.i - 1) % tickEvery === 0).map((d) => d.i), tickFormat: (i) => (games[i - 1] ? shortDate(games[i - 1].start_time) : "") },
+    x: { domain: [0.5, n + 0.5], label: null, ticks: dayTicks, tickFormat: (i) => (games[i - 1] ? shortDate(games[i - 1].start_time) : "") },
     y: { domain: [0, 1], label: null, ticks: BANDS.map(([, lo, hi]) => (lo + hi) / 2), tickFormat: (v) => BANDS.find(([, lo, hi]) => Math.abs((lo + hi) / 2 - v) < 1e-6)?.[0] ?? "", tickSize: 0 },
     marks: [
       Plot.rectY(BANDS, { x1: 0.5, x2: n + 0.5, y1: (b) => b[1], y2: (b) => b[2], fill: (b) => BAND_COLORS[b[0]], fillOpacity: (b) => (b[0] === "B" ? 0.05 : 0.09) }),

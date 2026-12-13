@@ -31,6 +31,45 @@ export async function api(path) {
   return r.json();
 }
 
+// ---------------------------------------------------------------- analysis in progress
+// One indicator for the whole page, never one per section: a pill in the corner with a spinning diamond
+// (the grade emblem's shape) that lists the sections still being worked out, each dropping off the list
+// as it arrives. Pages wrap a slow request in track(promise, "section name"); the router clears the list.
+export const spinner = (cls = "") => h("span", { class: `spin${cls ? ` ${cls}` : ""}`, "aria-hidden": "true" });
+
+const tasks = new Map();
+let taskSeq = 0, taskPill = null;
+// collapsed: only the header stays, small, without the spinner; remembered in this browser
+let tasksCollapsed = false;
+try { tasksCollapsed = localStorage.getItem("taskPillCollapsed") === "1"; } catch { /* storage blocked */ }
+function renderTasks() {
+  if (!taskPill) {
+    taskPill = h("div", { class: "task-pill", role: "status", "aria-live": "polite", hidden: true });
+    document.body.append(taskPill);
+  }
+  taskPill.hidden = tasks.size === 0;
+  if (!tasks.size) return;
+  taskPill.classList.toggle("collapsed", tasksCollapsed);
+  const toggle = h("button", { class: "task-head", type: "button", "aria-expanded": String(!tasksCollapsed),
+    title: tasksCollapsed ? "Show what is still coming" : "Collapse",
+    onclick: () => {
+      tasksCollapsed = !tasksCollapsed;
+      try { localStorage.setItem("taskPillCollapsed", tasksCollapsed ? "1" : "0"); } catch { /* storage blocked */ }
+      renderTasks();
+    } }, tasksCollapsed ? null : spinner(), h("b", {}, "Analysing your games"), h("span", { class: "chev", "aria-hidden": "true" }, tasksCollapsed ? "▴" : "▾"));
+  taskPill.replaceChildren(toggle, ...(tasksCollapsed ? [] : [h("div", { class: "task-body" },
+    h("span", {}, "Still coming:"), h("ul", {}, [...tasks.values()].map((label) => h("li", {}, label))))]));
+}
+export function track(promise, label) {
+  const id = ++taskSeq;
+  tasks.set(id, label);
+  renderTasks();
+  const done = () => { tasks.delete(id); renderTasks(); };
+  promise.then(done, done);
+  return promise;
+}
+export function clearTasks() { tasks.clear(); renderTasks(); }
+
 export async function post(path, body = {}) {
   const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   let data = null;

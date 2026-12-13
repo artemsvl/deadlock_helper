@@ -75,10 +75,11 @@ function summaryPane(r, meta, matchId, accountId) {
     h("h3", { style: { marginBottom: "0.7rem" } }, "In this lobby"),
     h("ul", { class: "rank-list" }, r.lobby.metrics.map((m) =>
       h("li", {}, m.label, h("span", {}, h("b", {}, ordinal(m.rank)), ` of ${m.of}`)))),
+    h("p", { class: "small muted", style: { marginTop: "0.6rem" } }, "1st is the best in the game: most souls, fewest deaths, least lost."),
     r.lobby.lane_opponents?.length ? h("p", { class: "small muted", style: { marginTop: "0.8rem" } },
       `Lane opponents at 10:00: ${r.lobby.lane_opponents.map((o) => `${o.hero} ${souls(o.nw_10)}`).join(", ")}; you ${souls(byKey.nw_10?.value)}.`) : null) : null;
 
-  const econ = economyWindow(r.economy, { tierName, title: "Your souls at 10:00, by source",
+  const econ = economyWindow(r.economy, { tierName, title: "Souls you earned by 10:00, by source",
     note: "Trooper souls come in two parts: the last hit, then an orb you have to shoot before the enemy denies it." });
   return h("div", {}, olderNote(r, meta), gradeCard(meta, r.grade, r.lobby_grades), postGame(meta, matchId, r.player.slot), context,
     h("div", { class: "split" }, written, h("div", {}, gapList, lobby)), econ ? h("div", { style: { marginTop: "1.6rem" } }, econ) : null);

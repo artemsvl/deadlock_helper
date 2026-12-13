@@ -7,7 +7,7 @@
 //   #/counters?hero=&item=&side=  threat -> answer table and buy-vs-buy explorer
 //   #/settings             Claude key and model, account, deadlock-api key, cache, data updates
 //   #/friends              friends and people you queue with  #/friends/<acc>  together, compare, teamwork, badges (?tab=)
-import { h, hideTip } from "./ui.js";
+import { clearTasks, h, hideTip } from "./ui.js";
 import { renderMatches } from "./views/matches.js";
 import { renderReplay } from "./views/replay.js";
 import { renderHero, renderHeroes } from "./views/heroes.js";
@@ -29,18 +29,26 @@ function parseHash() {
   return { section, id, sub, params: new URLSearchParams(query) };
 }
 
-const NAV = { plan: "plan", "": "home", player: "home", review: "home", heroes: "heroes", builds: "heroes", pro: "pro", match: "pro", counters: "counters", settings: "settings", friends: "friends" };
+const NAV = { plan: "plan", "": "home", player: "home", review: "home", heroes: "heroes", builds: "heroes", pro: "pro", counters: "counters", settings: "settings", friends: "friends" };
+// a replay belongs to the section it was opened from (your review, a friend, pro matches); opened directly, to pro matches
+let lastNav = "pro";
 
 async function route() {
   cleanup?.();
   cleanup = null;
   hideTip();
+  clearTasks();  // the previous page's background jobs no longer show
   const view = document.getElementById("view");
   view.style.removeProperty("--hero");
   const { section, id, sub, params } = parseHash();
+  const nav = section === "match" ? lastNav : NAV[section];
+  if (nav) lastNav = nav;
   for (const a of document.querySelectorAll("[data-nav]")) {
-    if (a.dataset.nav === NAV[section]) a.setAttribute("aria-current", "page");
-    else a.removeAttribute("aria-current");
+    if (a.dataset.nav === nav) {
+      a.setAttribute("aria-current", "page");
+      const bar = a.parentElement;  // narrow screens scroll the nav row sideways: keep the current section in view
+      if (bar.scrollWidth > bar.clientWidth) bar.scrollTo({ left: a.offsetLeft - bar.offsetLeft - 16 });
+    } else a.removeAttribute("aria-current");
   }
   view.replaceChildren(h("p", { class: "loading" }, "Loading…"));
   try {

@@ -36,7 +36,7 @@ METRICS = [
     Metric("nw_10", "Souls at 10:00", "Economy", +1, "souls", 1.5, "the outcome of laning and farming"),
     Metric("nw_20", "Souls at 20:00", "Economy", +1, "souls", 1.2),
     Metric("souls_per_min", "Souls per minute", "Economy", +1, "souls", 1.0),
-    Metric("last_hit_rate_10", "Last hits / troopers available by ~10:00", "Laning", +1, "pct", 1.2,
+    Metric("last_hit_rate_10", "Last hits / troopers available by 10:00", "Laning", +1, "pct", 1.2,
            "lane troopers are the main income all game"),
     Metric("lane_nw_diff_10", "Souls vs your lane opponents at 10:00", "Laning", +1, "souls", 1.3, "won or lost lane"),
     Metric("denies_10", "Denies by 10:00", "Laning", +1, "count", 0.4, "each deny takes the orb's souls from your lane opponent"),

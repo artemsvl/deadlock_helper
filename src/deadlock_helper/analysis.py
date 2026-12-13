@@ -844,15 +844,18 @@ class Dataset:
         return self._with_stacks(scan(self.paths, "player_features").filter(pl.col("match_id").is_in(ids)).collect().join(players, on=["match_id", "player_slot"]))
 
     def grade_rows(self) -> pl.DataFrame:
-        """Benchmark rows for game grades: every player of the reference matches, with player_extra and
-        the last stat snapshot (objective damage, healing on allies)."""
+        """Benchmark rows for game grades: every player of the reference matches, with player_extra, kills
+        and the last stat snapshot (objective damage, healing on allies)."""
         from .grades import final_stats
 
         if self.features.is_empty():
             return self.features
         ids = self.features["match_id"].unique()
         st = final_stats(scan(self.paths, "stats").filter(pl.col("match_id").is_in(ids.implode())))
-        return self.features.join(st, on=["match_id", "player_slot"], how="left")
+        rows = self.features.join(st, on=["match_id", "player_slot"], how="left")
+        if "kills" not in rows.columns:
+            rows = rows.join(self.players.select("match_id", "player_slot", "kills"), on=["match_id", "player_slot"], how="left")
+        return rows
 
     def grade_reference(self) -> dict[str, Any] | None:
         """Per-hero quantiles and the score distribution for game grades (grades.py), cached per data version."""

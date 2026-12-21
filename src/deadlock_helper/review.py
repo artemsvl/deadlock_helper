@@ -190,7 +190,8 @@ def build_review(
     if peer_ref:
         for c, m in zip(comparisons, METRICS):
             pc = compare(feats.get(m.key), peer_ref["m"].get(m.key), m)
-            c.update(peer_median=pc.get("median"), peer_percentile=pc.get("percentile"), peer_verdict=pc.get("verdict"))
+            c.update(peer_median=pc.get("median"), peer_percentile=pc.get("percentile"), peer_verdict=pc.get("verdict"),
+                     peer_p25=pc.get("p25"), peer_p75=pc.get("p75"))
     # next rank tier up from the typical rank of the players this account gets matched with
     tier_info = None
     tier_ref = None
@@ -201,7 +202,8 @@ def build_review(
         if tier_ref:
             for c, m in zip(comparisons, METRICS):
                 tc = compare(feats.get(m.key), tier_ref["m"].get(m.key), m)
-                c.update(tier_median=tc.get("median"), tier_percentile=tc.get("percentile"), tier_verdict=tc.get("verdict"))
+                c.update(tier_median=tc.get("median"), tier_percentile=tc.get("percentile"), tier_verdict=tc.get("verdict"),
+                         tier_p25=tc.get("p25"), tier_p75=tc.get("p75"))
             tier_info = {"tier": up, "level": level, "games": tier_ref["n"], "scope": tier_ref["label"]}
     # game grade (grades.py): every player of the match against the benchmark, then you within this game
     grade, lobby_grades = None, []

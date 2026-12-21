@@ -11,7 +11,6 @@ const ZONE_LABEL = {
   lane_own: "own lane", lane_other: "other lane", jungle_own: "own jungle", jungle_enemy: "enemy jungle",
   base_own: "own base", base_enemy: "enemy base", dead: "–",
 };
-const VERDICT_TEXT = { improve: "below most top players", strength: "better than most top players", typical: "in their usual range", style: "" };
 const TABS = [["summary", "Summary"], ["souls", "Souls & damage"], ["shooting", "Shooting"], ["fights", "Fights"], ["deaths", "Deaths"], ["items", "Items"], ["threats", "Threats"], ["time", "Time"], ["numbers", "All numbers"]];
 
 export async function renderReview(view, matchId, accountId, params) {
@@ -363,19 +362,61 @@ function timePane(r) {
         ph.top ? `With a teammate nearby ${pct(ph.you.grouped_share)} of the time alive (top players ${pct(ph.top.grouped_share)}).` : ""))));
 }
 
-function numbersPane(r) {
-  const groups = [...new Set(r.comparisons.map((c) => c.group))];
-  return h("div", {}, groups.map((g) => [
-    h("h3", { class: "sub" }, g),
-    h("table", { class: "table" },
-      h("thead", {}, h("tr", {}, h("th", {}, "Measure"), h("th", { class: "num" }, "You"), h("th", { class: "num" }, "Your level"),
-        h("th", { class: "num" }, "Top players"), h("th", { style: { width: "26%" } }, ""), h("th", {}, ""))),
-      h("tbody", {}, r.comparisons.filter((c) => c.group === g).map((c) => h("tr", {},
-        h("td", {}, c.label, c.why ? h("div", { class: "small muted" }, c.why) : null),
-        h("td", { class: "num" }, fmtValue(c.value, c.unit)),
-        h("td", { class: "num muted" }, fmtValue(c.peer_median, c.unit)),
-        h("td", { class: "num" }, fmtValue(c.median, c.unit)),
-        h("td", {}, pbar(c)),
-        h("td", { class: `verdict v-${c.verdict}` }, VERDICT_TEXT[c.verdict] ?? ""))))),
-  ]));
+// All numbers: every measure against one reference at a time, picked with a switch (top players, players
+// at your level, or one rank up when there's data for it). The bar and the verdict follow the switch; all
+// the medians stay in the table, the picked one highlighted. The choice is remembered.
+const NUMBER_REFS = {
+  top: { label: "Top players", whose: "top players'", prefix: "" },
+  level: { label: "Your level", whose: "your level's", prefix: "peer_" },
+  tier: { label: "One rank up", whose: "one rank up", prefix: "tier_" },
+};
+const REF_VERDICT = {
+  improve: (who) => `below most ${who}`, strength: (who) => `better than most ${who}`, typical: () => "in their usual range", style: () => "",
+};
+
+function numbersPane(r, meta) {
+  const tierName = r.next_tier ? (meta.ranks ?? []).find((x) => x.tier === r.next_tier.tier)?.name : null;
+  const has = (p) => r.comparisons.some((c) => c[`${p}percentile`] != null);
+  const refs = Object.entries(NUMBER_REFS).filter(([, v]) => has(v.prefix))
+    .map(([k, v]) => [k, k === "tier" && tierName ? { ...v, label: tierName, whose: `${tierName} players'` } : v]);
+  let saved = null;
+  try { saved = localStorage.getItem("numbers-ref"); } catch { /* private mode */ }
+  let cur = refs.some(([k]) => k === saved) ? saved : "top";
+  const body = h("div", {});
+  const who = (k) => ({ top: "top players", level: "players at your level", tier: tierName ? `${tierName} players` : "players one rank up" })[k];
+  const sw = h("div", { class: "segmented", role: "group", "aria-label": "Compare with" });
+  const render = () => {
+    const ref = Object.fromEntries(refs)[cur];
+    sw.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.ref === cur)));
+    const view = (c) => ({ ...c, percentile: c[`${ref.prefix}percentile`], verdict: c[`${ref.prefix}verdict`],
+      p25: c[`${ref.prefix}p25`], p75: c[`${ref.prefix}p75`] });
+    const cols = refs.map(([k, v]) => [k, v.label, (c) => c[`${v.prefix}median`]]);
+    const groups = [...new Set(r.comparisons.map((c) => c.group))];
+    body.replaceChildren(...groups.flatMap((g) => [
+      h("h3", { class: "sub" }, g),
+      h("table", { class: "table nums" },
+        h("thead", {}, h("tr", {}, h("th", {}, "Measure"), h("th", { class: "num" }, "You"),
+          cols.map(([k, label]) => h("th", { class: `num${k === cur ? " ref" : " muted"}` }, label)),
+          h("th", { style: { width: "24%" } }, ""), h("th", {}, ""))),
+        h("tbody", {}, r.comparisons.filter((c) => c.group === g).map((c) => {
+          const v = view(c);
+          return h("tr", {},
+            h("td", {}, c.label, c.why ? h("div", { class: "small muted" }, c.why) : null),
+            h("td", { class: "num" }, fmtValue(c.value, c.unit)),
+            cols.map(([k, , med]) => h("td", { class: `num${k === cur ? " ref" : " muted"}` }, fmtValue(med(c), c.unit))),
+            h("td", {}, pbar(v, ref.whose)),
+            h("td", { class: `verdict v-${v.verdict}` }, v.verdict ? REF_VERDICT[v.verdict](who(cur)) : ""));
+        }))),
+    ]));
+  };
+  refs.forEach(([k, v]) => sw.append(h("button", { type: "button", "data-ref": k, onclick: () => {
+    cur = k;
+    try { localStorage.setItem("numbers-ref", k); } catch { /* ignore */ }
+    render();
+  } }, v.label)));
+  render();
+  return h("div", {},
+    h("div", { class: "nums-head" }, h("span", { class: "small muted" }, "Compare with"), sw,
+      h("span", { class: "small muted" }, "The bar shows where your game lands among the picked players' games; the grey band is their middle half.")),
+    body);
 }

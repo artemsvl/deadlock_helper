@@ -2364,3 +2364,7 @@ button.gr-player { font: inherit; color: inherit; background: none; border: 0; c
 button.gr-player:hover { background: #ffffff0d; }
 .gr-player.you:not(.sel) { background: none; box-shadow: inset 0 0 0 1px var(--rule-strong); }
 .gr-player.sel { background: #ffffff18; box-shadow: inset 0 0 0 1px var(--bone-2); }
+/* review, All numbers: the switch for what to compare with, and the picked reference's column */
+.nums-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem 0.9rem; margin: 0 0 1.2rem; }
+.nums-head > span:last-child { flex: 1 1 18rem; }
+.table.nums th.ref, .table.nums td.ref { color: var(--bone); font-weight: 600; }

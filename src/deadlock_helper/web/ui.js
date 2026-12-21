@@ -335,13 +335,13 @@ export function fmtValue(value, unit) {
   return Math.round(value).toLocaleString();
 }
 
-export function pbar(c) {
+export function pbar(c, whose = "top players'") {
   if (c.percentile == null) return h("span", { class: "muted small" }, "not enough data");
   const left = Math.round(c.percentile * 100);
   return h("div", {
     class: `pbar v-${c.verdict}`, role: "img",
-    "aria-label": `Above ${left}% of top players' games`,
-    "data-tip": `Above ${left}% of top players' games\nMiddle half: ${fmtValue(c.p25, c.unit)} to ${fmtValue(c.p75, c.unit)}`,
+    "aria-label": `Above ${left}% of ${whose} games`,
+    "data-tip": `Above ${left}% of ${whose} games` + (c.p25 != null ? `\nMiddle half: ${fmtValue(c.p25, c.unit)} to ${fmtValue(c.p75, c.unit)}` : ""),
   },
     h("span", { class: "band", style: { left: "25%", width: "50%" } }),
     h("span", { class: "mid", style: { left: "50%" } }),

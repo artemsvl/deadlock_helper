@@ -65,6 +65,12 @@ class Assets:
     minimap: Path | None = None
     # hero id -> item ids of its four abilities (signature1..4), in slot order
     abilities: dict[int, list[int]] = field(default_factory=dict)
+    # class name (as in the damage matrix, e.g. "upgrade_magic_shock") -> (item id, item type)
+    class_ids: dict[str, tuple[int, str]] = field(default_factory=dict)
+    # hero id -> its gun's fall-off and damage numbers, metres (bullets.weapon_numbers)
+    weapons: dict[int, dict[str, float]] = field(default_factory=dict)
+    # item id -> damage bonuses that depend on distance (bullets.range_props): Long Range, Point Blank, ...
+    range_items: dict[int, dict[str, float]] = field(default_factory=dict)
 
     @classmethod
     def load(cls, paths: Paths, refresh: bool = False, with_minimap: bool = True) -> Assets:
@@ -94,7 +100,16 @@ class Assets:
             minimap = paths.assets / "minimap.png"
             if not minimap.exists() or refresh:
                 minimap.write_bytes(get_bytes_sync(map_asset["images"]["minimap"]))
-        return cls(heroes=heroes, items=items, map=map_asset, minimap=minimap, abilities=abilities)
+        class_ids = {i["class_name"]: (i["id"], i.get("type", "")) for i in raw_items if i.get("class_name")}
+        from .bullets import range_props, weapon_numbers
+
+        guns = {i.get("class_name"): i.get("weapon_info") for i in raw_items if i.get("weapon_info")}
+        weapons = {h["id"]: w for h in raw_heroes
+                   if (w := weapon_numbers(guns.get((h.get("items") or {}).get("weapon_primary")))) is not None}
+        range_items = {i["id"]: r for i in raw_items
+                       if i.get("type") == "upgrade" and not other_mode_item(i) and (r := range_props(i)) is not None}
+        return cls(heroes=heroes, items=items, map=map_asset, minimap=minimap, abilities=abilities, class_ids=class_ids,
+                   weapons=weapons, range_items=range_items)
 
     def hero_name(self, hero_id: int) -> str:
         return self.heroes.get(hero_id, f"hero#{hero_id}")

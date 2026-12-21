@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import json
+import logging
 import threading
 import time
 from functools import lru_cache
@@ -17,7 +19,7 @@ from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 
-from . import badges, coach, friends, overview, patterns
+from . import badges, coach, friends, overview, patterns, timeline
 from .analysis import DISPLAY_ZONES, Dataset, benchmark_since
 from .api import APIError, get_json_sync
 from .assets import Assets, ensure_ui_assets, other_mode_item
@@ -34,7 +36,7 @@ from .config import (
 )
 from .discover import leaderboard_lookup
 from .extract import extract_match
-from .geometry import ZONE_TO_DISPLAY, MapGeometry
+from .geometry import LANE_COLORS, ZONE_TO_DISPLAY, MapGeometry
 from .heatmap import has_positions
 from .matchdata import load_or_fetch
 from .review import build_review
@@ -42,7 +44,8 @@ from .tooltips import ability_tooltip, item_tooltip
 from .userdata import ensure_built, has_local, save_local, scan_mine
 
 WEB_DIR = Path(__file__).parent / "web"
-REVIEW_FORMAT = 28  # bump when review/playstyle logic changes so cached reviews are rebuilt
+HISTORY_MAX_AGE_S = 180  # match history cache: short, so a just-finished game appears soon
+REVIEW_FORMAT = 30  # bump when review/playstyle logic changes so cached reviews are rebuilt
 
 
 def _json(obj: Any) -> Response:
@@ -91,7 +94,10 @@ def build_meta(paths: Paths, geom: MapGeometry) -> dict[str, Any]:
     if not ranks_file.exists():
         from .assets import _cached_json
         _cached_json(paths, "ranks", False)
-    ranks = [{"tier": r["tier"], "name": r["name"], "image": (r.get("images") or {}).get("large_webp") or (r.get("images") or {}).get("large")}
+    ranks = [{"tier": r["tier"], "name": r["name"], "color": r.get("color"),
+              "image": (r.get("images") or {}).get("large_webp") or (r.get("images") or {}).get("large"),
+              # the emblem of each sub-rank 1..6 (index 0 is sub-rank 1)
+              "subranks": [(r.get("images") or {}).get(f"large_subrank{i}_webp") or (r.get("images") or {}).get(f"large_subrank{i}") for i in range(1, 7)]}
              for r in json.loads(ranks_file.read_text())]
     return {
         "heroes": heroes,
@@ -124,7 +130,19 @@ def map_objects(map_asset: dict[str, Any]) -> dict[str, Any]:
         "urn_pads": [xy(o) for o in e.get("soul_urn_pads") or []],
         "rifts": [xy(o) for o in e.get("unstable_rifts") or []],
         "midboss": [round(MIDBOSS_POS[0]), round(MIDBOSS_POS[1])],
+        "structures": map_structures(map_asset),
+        "lanes": [{"lane": LANE_COLORS.get(z["color"].lower(), z["color"]), "color": z["color"],
+                   "points": [[round(p[0] + z["origin"][0]), round(p[1] + z["origin"][1])] for p in z["P0_points"]]}
+                  for z in map_asset.get("zipline_paths") or []],
     }
+
+
+def map_structures(map_asset: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every structure (Guardians, Walkers, Base Guardians, Shrines, the two Patrons) at its measured
+    position (structures.py; the map asset's own positions are wrong)."""
+    from .structures import STRUCTURES
+
+    return [{**s, "xy": list(s["xy"])} for s in STRUCTURES]
 
 
 def camp_farming(tables: dict[str, pl.DataFrame], camps: list[dict[str, Any]]) -> list[list[int]]:
@@ -203,7 +221,7 @@ def replay_payload(tables: dict[str, pl.DataFrame], map_asset: dict[str, Any] | 
         for r in tables["deaths"].sort("time_s").iter_rows(named=True)
     ]
     players = tables["players"].sort("team", "assigned_lane", "player_slot").select(
-        "player_slot", "team", "won", "hero_id", pl.col("laning_lane").alias("lane_name"), "kills", "deaths", "assists", "net_worth", "lb_name", "lb_rank", "lb_region"
+        "player_slot", "account_id", "team", "won", "hero_id", pl.col("laning_lane").alias("lane_name"), "kills", "deaths", "assists", "net_worth", "lb_name", "lb_rank", "lb_region"
     )
     return {
         "match": {
@@ -221,7 +239,7 @@ def replay_payload(tables: dict[str, pl.DataFrame], map_asset: dict[str, Any] | 
         "souls": souls,
         "deaths": deaths,
         "objectives": [
-            [r["destroyed_s"], r["team"], r["objective"], r["lane"]]
+            [r["destroyed_s"], r["team"], r["objective"], r["lane"], r["objective_id"]]
             for r in tables["objectives"].filter(pl.col("destroyed_s").is_not_null()).sort("destroyed_s").iter_rows(named=True)
         ],
         "fights": [
@@ -289,13 +307,17 @@ def create_app(paths: Paths, local_only: bool = False) -> FastAPI:
     meta["hero_abilities"] = {hero: [a for a in ids if a] for hero, ids in assets.abilities.items()}
     from .summary import SummaryDataset, is_summary
 
-    from .build import add_shot_columns, backfill_stacks
+    from .build import STAGED, add_shot_columns, backfill_staged
 
     add_shot_columns(paths)  # one-time: tables built before the shots-by-target measures
-    if paths.table_dir("matches").exists() and not paths.table_dir("hero_stacks").exists():
-        # one-time, a few minutes: ability stacks for games built before the table existed, read from the
-        # raw matches; the dataset picks the table up when it's complete
-        threading.Thread(target=lambda: backfill_stacks(paths), name="backfill-stacks", daemon=True).start()
+    missing = [t for t in STAGED if not paths.table_dir(t).exists()]
+    if paths.table_dir("matches").exists() and missing and any(paths.raw.glob("*/*.json.gz")):
+        # one-time, a few minutes each: tables added after the games were built (ability stacks, bullet
+        # range), read from the raw matches; the dataset picks each table up when it's complete
+        def run() -> None:
+            for t in missing:
+                backfill_staged(paths, t)
+        threading.Thread(target=run, name="backfill-staged", daemon=True).start()
     summary_pack = is_summary(paths)  # a summary pack: the benchmark's results, no benchmark rows (summary.py)
     dataset: Any = SummaryDataset(paths, assets=assets) if summary_pack else Dataset(paths, assets=assets)
 
@@ -311,6 +333,11 @@ def create_app(paths: Paths, local_only: bool = False) -> FastAPI:
         payload = replay_payload(tables, assets.map)
         payload["midboss"] = [[m.get("destroyed_time_s"), m.get("team_killed"), m.get("team_claimed")]
                               for m in doc["match_info"].get("mid_boss") or [] if m.get("destroyed_time_s")]
+        # Steam names for the scoreboard (cached a day; a failed lookup just leaves them out)
+        ids = [int(p["account_id"]) for p in payload["players"] if p.get("account_id")]
+        names = friends.profiles(paths, ids) if ids else {}
+        for p in payload["players"]:
+            p["name"] = (names.get(int(p["account_id"])) or {}).get("name") if p.get("account_id") else None
         return json.dumps(payload, default=str, separators=(",", ":"))
 
     @app.get("/api/meta")
@@ -395,6 +422,123 @@ def create_app(paths: Paths, local_only: bool = False) -> FastAPI:
             "styles": hs.styles,
             "families": hs.families,
         })
+
+    @app.get("/api/heroes/{hero_id}/shooting")
+    def get_hero_shooting(hero_id: int) -> Response:
+        """Gun fall-off, where bullet damage comes from by distance (top players, each rank, your games)
+        and the range items (bullets.py)."""
+        from .bullets import falloff_curves
+
+        dataset.refresh()
+        out: dict[str, Any] = {"hero_id": hero_id, "weapon": assets.weapons.get(hero_id), "groups": [], "you": None}
+        if hasattr(dataset, "hero_shooting"):
+            out.update(dataset.hero_shooting(hero_id))
+        names = {i: assets.items[i].name for i in assets.range_items if i in assets.items}
+        out["range_items"] = [{"item_id": i, "name": names.get(i), **r} for i, r in assets.range_items.items()]
+        if out["weapon"]:
+            out["curves"] = falloff_curves(out["weapon"], assets.range_items, names)
+        acc = my_account_id()
+        if acc is not None:
+            out["you"] = your_shooting(acc, hero_id)
+        return _json(out)
+
+    def your_range_rows(account_id: int, hero_id: int | None = None, match_ids: list[int] | None = None) -> pl.DataFrame:
+        """bullet_range rows of your built games (all, one hero's, or these matches), with hero_id: from
+        the tables, or from the raw match for games built before the table existed."""
+        from .bullets import bullet_range_table
+        from .userdata import account_matches
+
+        mine = account_matches(paths, account_id, hero_id)
+        if match_ids is not None:
+            mine = mine.filter(pl.col("match_id").is_in(match_ids))
+        if mine.is_empty():
+            return pl.DataFrame()
+        keys = mine.select("match_id", "player_slot")
+        lf = scan_mine(paths, "bullet_range")
+        rows = lf.join(keys.lazy(), on=["match_id", "player_slot"]).collect() if lf is not None else pl.DataFrame()
+        if not rows.is_empty() and "hits_full" in rows.columns:
+            rows = rows.filter(pl.col("hits_full").is_not_null() | pl.col("bdist_10").is_null())
+        have = set(rows["match_id"].to_list()) if not rows.is_empty() else set()
+        extra = []
+        for m, slot in keys.filter(~pl.col("match_id").is_in(list(have))).rows():
+            f = paths.raw_file(int(m))
+            if not f.exists():
+                continue
+            try:
+                info = json.loads(gzip.decompress(f.read_bytes()))["match_info"]
+            except Exception:
+                continue
+            extra.append(bullet_range_table(int(m), info, assets.weapons, assets.range_items).filter(pl.col("player_slot") == slot))
+        frames = [x for x in (rows, *extra) if not x.is_empty()]
+        if not frames:
+            return pl.DataFrame()
+        return pl.concat(frames, how="diagonal_relaxed").join(mine, on=["match_id", "player_slot"])
+
+    def your_shooting(account_id: int, hero_id: int) -> dict[str, Any] | None:
+        """Your games on this hero as one group for the hero page."""
+        from .bullets import group_summary
+        from .userdata import account_matches
+
+        rows = your_range_rows(account_id, hero_id)
+        if rows.is_empty():
+            return None
+        keys = account_matches(paths, account_id, hero_id).select("match_id", "player_slot")
+        pf = scan_mine(paths, "player_features")
+        if pf is not None:
+            feats = pf.select("match_id", "player_slot", "headshot_rate", "hero_damage_per_min").join(keys.lazy(), on=["match_id", "player_slot"]).collect()
+            rows = rows.join(feats, on=["match_id", "player_slot"], how="left")
+        items = scan_mine(paths, "items")
+        purchases = (items.filter((pl.col("item_type") == "upgrade") & pl.col("item_id").is_in(list(assets.range_items)))
+                     .join(keys.lazy(), on=["match_id", "player_slot"])
+                     .group_by("match_id", "player_slot", "item_id").agg(bought_at_s=pl.col("bought_at_s").min()).collect()
+                     ) if items is not None else pl.DataFrame()
+        s = group_summary(rows, purchases, assets.range_items)
+        return {"key": "you", "label": "Your games", **s} if s else None
+
+    @app.get("/api/players/{account_id}/falloff")
+    def get_falloff(account_id: int, hero_id: int | None = None, window: str = "20") -> Response:
+        """My games overview: your hits on heroes by fall-off zone over the window (full damage, half or
+        more, under half), next to players at your level and top players on the same heroes."""
+        from .bullets import ZONES, zone_bounds, zone_medians, zone_shares
+
+        dataset.refresh()
+        games, _, _ = window_games(account_id, hero_id, window)
+        ids = [int(m["match_id"]) for m in games]
+        rows = your_range_rows(account_id, hero_id, ids) if ids else pl.DataFrame()
+        shares = zone_shares(rows)
+        out: dict[str, Any] = {"window": window, "games_in_window": len(ids), "games": shares.height, "you": None,
+                               "level": None, "top": None, "zones": None, "per_game": []}
+        if shares.is_empty():
+            return _json(out)
+        totals = {z: float(shares[f"hits_{z}"].sum()) for z in ZONES}
+        n = sum(totals.values()) or 1
+        out["you"] = {"shares": {z: v / n for z, v in totals.items()}, "hits": round(n)}
+        when = {int(m["match_id"]): m.get("start_time") for m in games}
+        out["per_game"] = sorted(({"match_id": r["match_id"], "start_time": when.get(r["match_id"]), "hero_id": r["hero_id"],
+                                   **{z: r[f"share_{z}"] for z in ZONES}} for r in shares.iter_rows(named=True)),
+                                 key=lambda g: g["start_time"] or 0)
+        # benchmarks: each hero's median shares, weighted by how many of your games were on it
+        played = shares.group_by("hero_id").len().rows()
+        for side in ("level", "top"):
+            acc, weight = dict.fromkeys(ZONES, 0.0), 0
+            for hid, count in played:
+                frame = dataset.level_reference(account_id, hid)[0] if side == "level" else dataset.hero_features(hid, True)
+                med = zone_medians(frame) if not frame.is_empty() else None
+                if med:
+                    for z in ZONES:
+                        acc[z] += med["shares"][z] * count
+                    weight += count
+            if weight:
+                out[side] = {"shares": {z: v / weight for z, v in acc.items()}}
+        if hero_id is not None and assets.weapons.get(hero_id):
+            w = assets.weapons[hero_id]
+            full, half = zone_bounds(w)
+            ss = max((r["falloff_range"] for r in assets.range_items.values()), default=0)
+            full_ss, half_ss = zone_bounds(w, ss)
+            out["zones"] = {"full_m": full, "half_m": half if half != float("inf") else None, "end_m": w["end_m"],
+                            "end_scale": w["end_scale"], "with_items": {"bonus": ss, "full_m": full_ss,
+                                                                        "half_m": half_ss if half_ss != float("inf") else None}}
+        return _json(out)
 
     @app.get("/api/heroes/{hero_id}/ranks")
     def get_hero_ranks(hero_id: int) -> Response:
@@ -614,10 +758,11 @@ def create_app(paths: Paths, local_only: bool = False) -> FastAPI:
                       "coach_model": coach.MODELS[coach.model()][0]})
 
     def remote_history(account_id: int) -> tuple[list[dict[str, Any]], str | None]:
-        """Match history from the API, cached on disk for 30 min. The API can be slow, so wait
-        at most 15 s and fall back to the stale cache."""
+        """Match history from the API, cached on disk for 3 min (a game that just ended shows up in
+        deadlock-api a while later; a longer cache hid it for half an hour after that). The API can be
+        slow, so wait at most 15 s and fall back to the stale cache."""
         cache = paths.root / "cache" / "player_history" / f"{account_id}.json"
-        fresh = cache.exists() and time.time() - cache.stat().st_mtime < 1800
+        fresh = cache.exists() and time.time() - cache.stat().st_mtime < HISTORY_MAX_AGE_S
         if not fresh:
             try:
                 rows = get_json_sync(f"/v1/players/{account_id}/match-history", timeout=15)
@@ -628,6 +773,11 @@ def create_app(paths: Paths, local_only: bool = False) -> FastAPI:
                 note = f"Couldn't refresh the match history from deadlock-api.com ({type(e).__name__}); showing what's stored."
                 return (json.loads(cache.read_text()) if cache.exists() else []), note
         return json.loads(cache.read_text()), None
+
+    @app.get("/api/players/{account_id}/profile")
+    def get_player_profile(account_id: int) -> Response:
+        """Steam name, avatar and profile link of any account (cached a day)."""
+        return _json({"account_id": account_id, **(friends.profiles(paths, [account_id]).get(account_id) or {})})
 
     @app.get("/api/players/{account_id}/matches")
     def get_player_matches(account_id: int) -> Response:
@@ -775,6 +925,7 @@ def create_app(paths: Paths, local_only: bool = False) -> FastAPI:
             summary["matchups"] = overview.matchups(reviews, rows, account_id, expected, expected_hero)
             summary["profile"] = overview.skill_profile(summary)
             summary["thresholds"] = overview.personal_thresholds(summary, reviews)
+            summary["study"] = study_list(reviews)
             summary["death_map"] = death_points(reviews, rows)
             if hero_id is None:  # the same profile per hero, for heroes with enough reviewed games
                 by_hero: dict[int, list] = {}
@@ -784,6 +935,22 @@ def create_app(paths: Paths, local_only: bool = False) -> FastAPI:
                     str(hid): {"games": len(rs), **prof} for hid, rs in by_hero.items() if len(rs) >= 3
                     and (prof := overview.skill_profile(patterns.summarize(rs)))}
         return summary
+
+    def study_list(reviews: list[dict[str, Any]]) -> dict[str, Any] | None:
+        """story.study_queue, with each picked game's verdict line (its raw match is on disk: it was reviewed)."""
+        from . import story
+
+        q = story.study_queue(reviews)
+        if q:
+            by_id = {r["match"]["match_id"]: r for r in reviews}
+            for item in q["study"]:
+                try:
+                    info = load_or_fetch(paths, item["match_id"])["match_info"]
+                    r = by_id[item["match_id"]]
+                    item["verdict"] = story.verdict(r, story.team_lead(info, r["player"]["team"]), story.findings(r))
+                except (APIError, KeyError, TypeError, ValueError, OSError):
+                    item["verdict"] = None
+        return q
 
     def death_points(reviews: list[dict[str, Any]], players: pl.DataFrame) -> list[dict[str, Any]]:
         """Where you died in the reviewed games, turned so your own base is always at the bottom (the
@@ -830,7 +997,7 @@ def create_app(paths: Paths, local_only: bool = False) -> FastAPI:
         everything = overview.normal_games(remote_history(account_id)[0])
         known = {str(m["match_id"]): g for m in games if (g := cached_grade(m["match_id"], account_id))}
         return _json({**overview.history_overview(games, previous, with_pool=hero_id is None, all_games=everything), "window": window,
-                      "grades": known,
+                      "grades": known, "rank": overview.rank_journey(games),
                       "patch_since": since.isoformat() if since else None, "note": note})
 
     @app.get("/api/players/{account_id}/patterns")
@@ -1030,7 +1197,119 @@ def create_app(paths: Paths, local_only: bool = False) -> FastAPI:
             raise HTTPException(404, str(e)) from e
         except APIError as e:
             raise HTTPException(502, f"could not download match {match_id}: {e}") from e
-        return _json({**review, "coach_available": coach.available(), "coach_text": coach.cached(paths, review)})
+        review = with_lobby_breakdowns(match_id, account_id, review)
+        return _json({**review, "story": story_for(review), "coach_available": coach.available(), "coach_text": coach.cached(paths, review)})
+
+    def with_lobby_breakdowns(match_id: int, account_id: int, review: dict[str, Any]) -> dict[str, Any]:
+        """Reviews cached before every player's grade breakdown was kept get it on first open (the page
+        lets you click any hero in the lobby row), then are saved again. Never fails the review."""
+        lob = review.get("lobby_grades") or []
+        if not lob or all("categories" in g for g in lob):
+            return review
+        try:
+            from . import grades
+
+            gref = dataset.grade_reference()
+            tables = extract_match(load_or_fetch(paths, match_id), geom, assets, leaderboard())
+            full = grades.grade_match(grades.match_rows(tables), gref) if gref else {}
+            for g in lob:
+                f = full.get(int(g["slot"]))
+                if f:
+                    g.update(team_place=f["team_place"], team_of=f["team_of"], of=f["of"],
+                             categories=json.loads(json.dumps(f["categories"], default=str)))
+            version = f"{data_version()}-lv{dataset.level_tier(account_id)}"
+            patterns.save_review(paths, match_id, account_id, version, review)
+        except Exception:  # noqa: BLE001 - the page works without them
+            logging.getLogger(__name__).exception("lobby grade breakdowns for %s", match_id)
+        return review
+
+    def story_for(review: dict[str, Any]) -> dict[str, Any] | None:
+        """The verdict line and finding cards (story.py), with the same checks over your earlier
+        reviewed games. Never fails the review: without it the page shows the numbers alone."""
+        from . import story
+
+        try:
+            info = load_or_fetch(paths, review["match"]["match_id"])["match_info"]
+            history = patterns.cached_reviews(paths, review["player"]["account_id"], review["match"]["start_time"])
+            return story.build(review, info, history)
+        except (APIError, KeyError, TypeError, ValueError, OSError):
+            return None
+
+    @app.get("/api/review/{match_id}/{account_id}/timeline")
+    def get_review_timeline(match_id: int, account_id: int) -> Response:
+        """Souls and damage over the game by source, with "your level" and top-player curves on this hero."""
+        try:
+            review = review_for(match_id, account_id)
+        except LookupError as e:
+            raise HTTPException(404, str(e)) from e
+        except APIError as e:
+            raise HTTPException(502, f"could not download match {match_id}: {e}") from e
+        info = load_or_fetch(paths, match_id)["match_info"]
+        slot, hero_id = review["player"]["slot"], review["player"]["hero_id"]
+        me = next((p for p in info.get("players") or [] if p.get("player_slot") == slot), None)
+        if me is None:
+            raise HTTPException(404, f"slot {slot} not in match {match_id}")
+        # lane opponents as the review found them (by the lane actually played), matched back to slots by hero
+        names = {o.get("hero") for o in (review.get("lobby") or {}).get("lane_opponents") or []}
+        opp = [p["player_slot"] for p in info["players"]
+               if p.get("team") != me.get("team") and assets.hero_name(p.get("hero_id")) in names]
+        out = timeline.player_timeline(info, slot, assets, opp)
+        out["level"], out["top"] = bench_curves(account_id, hero_id)
+        return _json(out)
+
+    winprob_lock = threading.Lock()
+
+    @app.get("/api/review/{match_id}/{account_id}/moments")
+    def get_review_moments(match_id: int, account_id: int) -> Response:
+        """Your team's win chance over the game and the moments that moved it most (winprob.py)."""
+        from . import winprob
+
+        try:
+            review = review_for(match_id, account_id)
+            info = load_or_fetch(paths, match_id)["match_info"]
+        except LookupError as e:
+            raise HTTPException(404, str(e)) from e
+        except APIError as e:
+            raise HTTPException(502, f"could not download match {match_id}: {e}") from e
+        with winprob_lock:  # one training at a time; reviewed games are kept out of it (they're the low-rank check)
+            holdout = {int(f.name.split("_")[0]) for f in (paths.root / "cache" / "review_data").glob("*.json")}
+            model = winprob.ensure_model(paths, holdout, log=lambda *a: None)
+        if model is None:
+            return _json({"available": False})
+        win = winprob.curve(model, info, review["player"]["team"])
+        m = model.metrics
+        return _json({"available": True, "curve": win, **winprob.moments(win, review, info),
+                      "model": {"kind": m.get("model"), "matches": m.get("matches"), "auc": (m.get(m.get("model")) or {}).get("auc"),
+                                "user_auc": ((m.get("user_games") or {}).get("after") or {}).get("auc")}})
+
+    @app.get("/api/review/{match_id}/{account_id}/lane")
+    def get_review_lane(match_id: int, account_id: int) -> Response:
+        """Your duo's soul lead over the enemy duo to 15:00, next to the same matchup at your rank (lanecurve.py)."""
+        from . import lanecurve
+
+        try:
+            review = review_for(match_id, account_id)
+            info = load_or_fetch(paths, match_id)["match_info"]
+        except LookupError as e:
+            raise HTTPException(404, str(e)) from e
+        except APIError as e:
+            raise HTTPException(502, f"could not download match {match_id}: {e}") from e
+        out = lanecurve.lane_review(paths, info, review["player"]["slot"], dataset.level_tier(account_id),
+                                    benchmark_since(paths), assets.hero_name)
+        return _json(out or {"refs": [], "actual": [], "verdict": None, "no_duo": True})
+
+    bench_cache: dict[tuple, Any] = {}
+
+    def bench_curves(account_id: int, hero_id: int) -> tuple[Any, Any]:
+        """(your level, top players) curves for a hero, cached until the data or your estimated rank changes."""
+        key = (data_version(), dataset.level_tier(account_id), account_id == dataset.peer_owner, hero_id)
+        if key not in bench_cache:
+            out = []
+            for frame, label in (timeline.level_frame(dataset, account_id, hero_id), timeline.top_frame(dataset, hero_id)):
+                curves = timeline.benchmark_curves(paths, frame) if frame is not None else None
+                out.append({**curves, "label": label} if curves else None)
+            bench_cache[key] = tuple(out)
+        return bench_cache[key]
 
     @app.post("/api/review/{match_id}/{account_id}/coach")
     def post_coach(match_id: int, account_id: int, refresh: bool = False) -> Response:

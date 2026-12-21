@@ -15,6 +15,8 @@ Tables (one row per ...):
   player_extra  player in a match: death cost, fight conversion, fights missed while farming, game counters (impact.py)
   fights        fight (skirmish or team fight): time, place, heroes per side, deaths, winner (fights.py)
   player_features  player in a match: ~70 metrics for benchmarking and playstyles (features.py)
+  hero_stacks   player in a match: stacks built on one of the hero's abilities (features.py)
+  bullet_range  player in a match: bullet damage to heroes by distance, shots at heroes (bullets.py)
 """
 
 from __future__ import annotations
@@ -27,6 +29,7 @@ import polars as pl
 
 from .assets import Assets
 from .activity import activity_minutes
+from .bullets import bullet_range_table
 from .impact import player_extra
 from .features import damage_table, hero_stacks_table, objectives_table, player_features, sources_table
 from .geometry import (
@@ -44,6 +47,7 @@ from .geometry import (
 TABLES = (
     "matches", "players", "items", "stats", "deaths", "positions", "zone_minutes",
     "objectives", "damage", "fights", "player_features", "sources", "activity_minutes", "player_extra", "hero_stacks",
+    "bullet_range",
 )
 
 # Stat-snapshot fields kept as columns (all scalar numeric fields of `stats` entries).
@@ -292,6 +296,8 @@ def extract_match(
                                                   tables["objectives"], geom.objective_positions)
     tables["player_extra"] = player_extra(match_id, info, tables)
     tables["hero_stacks"] = hero_stacks_table(match_id, info, assets.abilities if assets else {})
+    tables["bullet_range"] = bullet_range_table(match_id, info, assets.weapons if assets else None,
+                                                assets.range_items if assets else None)
     return tables
 
 

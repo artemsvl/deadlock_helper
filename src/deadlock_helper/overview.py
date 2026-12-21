@@ -192,7 +192,7 @@ SKILLS = [
     ("fighting", "Fighting", ("hero_damage_per_min", "hero_hits_per_min", "kill_participation", "teamfight_presence", "teamfights_won")),
     ("objectives", "Objectives", ("objective_presence", "midboss_presence", "fight_conversion", "objectives_lost_while_dead")),
     ("items", "Items", ("first_3200_s", "first_6400_s", "unspent_minutes")),
-    ("misc", "Miscellaneous", ("accuracy", "headshot_rate", "misses_per_min", "powerups_permanent", "ability_stacks")),
+    ("misc", "Miscellaneous", ("accuracy", "hero_accuracy", "bullet_close_share", "headshot_rate", "misses_per_min", "powerups_permanent", "ability_stacks")),
 ]
 
 
@@ -428,3 +428,35 @@ def personal_bests(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         out.append({"key": key, "label": label, "value": float(f(r)), "unit": unit, "match_id": r["match_id"], "hero_id": r["hero_id"],
                     "start_time": r["start_time"], "won": r["won"], "kda": f"{r['kills']}/{r['deaths']}/{r['assists']}"})
     return out
+
+
+RANKED_MODE = 4
+
+
+def rank_journey(games: list[dict[str, Any]], min_games: int = 3) -> dict[str, Any] | None:
+    """Ranked games of the window, oldest first, with each game's rank change and what moved it:
+    points per win and per loss, calibration games, the demotion shield, games you left. None for
+    accounts without ranked games (unranked-only players never see the section)."""
+    ranked = sorted((m for m in games if m.get("match_mode") == RANKED_MODE and m.get("ranked_delta") is not None),
+                    key=lambda m: m.get("start_time") or 0)
+    if len(ranked) < min_games:
+        return None
+    rows, total = [], 0
+    for m in ranked:
+        total += m["ranked_delta"]
+        rows.append({"match_id": m["match_id"], "start_time": m.get("start_time"), "hero_id": m.get("hero_id"), "won": _won(m),
+                     "delta": m["ranked_delta"], "points": total, "badge": m.get("ranked_display_badge"),
+                     "calibration": bool(m.get("ranked_calibration_match")), "shield": bool(m.get("ranked_used_demotion_protection")),
+                     "left": bool(m.get("abandoned_time_s"))})
+    wins = [r["delta"] for r in rows if r["won"]]
+    losses = [r["delta"] for r in rows if not r["won"]]
+    avg = lambda xs: sum(xs) / len(xs) if xs else None  # noqa: E731
+    badges = [r["badge"] for r in rows if r["badge"]]
+    return {
+        "games": rows, "net": total, "wins": len(wins), "losses": len(losses),
+        "per_win": avg(wins), "per_loss": avg(losses),
+        "badge_start": badges[0] if badges else None, "badge_end": badges[-1] if badges else None,
+        "calibration": sum(r["calibration"] for r in rows), "shield": sum(r["shield"] for r in rows),
+        "left": sum(r["left"] for r in rows),
+        "best": max(rows, key=lambda r: r["delta"]), "worst": min(rows, key=lambda r: r["delta"]),
+    }

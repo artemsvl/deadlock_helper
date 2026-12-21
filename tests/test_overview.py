@@ -127,3 +127,19 @@ def test_lanes_are_judged_against_the_matchup():
     m = overview.matchups([rev], players, 7, expected={(14, 10): -500}, expected_hero={14: 0})
     assert m["lanes"]["won"] == 0 and m["lanes"]["beat_expected"] == 1 and m["lanes"]["median_vs_expected"] == 200
     assert m["lanes"]["opponents"][0]["expected"] == -500
+
+
+def test_rank_journey_only_for_ranked_games():
+    from deadlock_helper import overview
+
+    def g(i, won, delta, mode=4, **kw):
+        return {"match_id": i, "start_time": 1000 + i, "hero_id": 1, "match_mode": mode, "player_team": 0, "match_result": 0 if won else 1,
+                "ranked_delta": delta, "ranked_display_badge": 34, **kw}
+    games = [g(1, True, 400), g(2, False, -350, ranked_used_demotion_protection=True), g(3, True, 420, ranked_calibration_match=1),
+             g(4, True, None, mode=1)]  # an unranked game: not part of it
+    r = overview.rank_journey(list(reversed(games)))
+    assert [x["match_id"] for x in r["games"]] == [1, 2, 3]  # oldest first
+    assert r["net"] == 470 and [x["points"] for x in r["games"]] == [400, 50, 470]
+    assert (r["wins"], r["losses"], r["per_win"], r["per_loss"]) == (2, 1, 410, -350)
+    assert (r["shield"], r["calibration"]) == (1, 1)
+    assert overview.rank_journey([g(5, True, None, mode=1)] * 5) is None  # unranked only: no section

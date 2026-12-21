@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import gzip
 import json
+import os
 import shutil
+import threading
 import time
 from typing import Any
 
@@ -30,7 +32,9 @@ def load_raw(paths: Paths, match_id: int) -> dict[str, Any]:
 def _save_raw(paths: Paths, match_id: int, content: bytes) -> None:
     dest = paths.raw_file(match_id)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_suffix(".tmp")
+    # a name of its own per writer: two downloads of the same match (a page and a background job) used to
+    # share one .tmp, and the second replace() failed once the first had moved it
+    tmp = dest.with_name(f"{dest.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     tmp.write_bytes(gzip.compress(content, compresslevel=6))
     tmp.replace(dest)
 

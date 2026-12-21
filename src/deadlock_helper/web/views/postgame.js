@@ -2,14 +2,26 @@
 // over time, and both teams' scoreboards with final items.
 import { api, clock, cssVar, h, heroName, itemIcon, loadPlot, plotStyle, souls, soulsTag, TEAM_NAMES, TEAM_PORTRAITS } from "../ui.js";
 
-export function postGame(meta, matchId, slot) {
+// one download per match for the two halves of the screen (the chart at the top of a review, the boards lower down)
+const matchCache = new Map();
+const loadMatch = (matchId) => {
+  if (!matchCache.has(matchId)) {
+    matchCache.clear();
+    matchCache.set(matchId, api(`/api/matches/${matchId}`).catch((e) => { matchCache.delete(matchId); throw e; }));
+  }
+  return matchCache.get(matchId);
+};
+
+// parts: "head" (result line), "chart" (soul lead), "boards" (both teams).
+export function postGame(meta, matchId, slot, { parts = ["head", "chart", "boards"], title = "Post-game", note = "Soul lead and both teams' final builds" } = {}) {
   const box = h("section", { class: "window postgame" },
-    h("header", { class: "window-title" }, h("h2", {}, "Post-game"), h("small", {}, "Soul lead and both teams' final builds")),
+    h("header", { class: "window-title" }, h("h2", {}, title), h("small", {}, note)),
     h("div", { class: "window-body" }, h("p", { class: "loading", style: { padding: "1rem 0" } }, "Loading the match…")));
-  Promise.all([api(`/api/matches/${matchId}`), loadPlot().catch(() => null)])
+  Promise.all([loadMatch(matchId), parts.includes("chart") ? loadPlot().catch(() => null) : null])
     .then(([m, Plot]) => {
       const body = box.querySelector(".window-body");
-      body.replaceChildren(...content(meta, m, slot, Plot, Math.max(320, body.clientWidth - 36)));
+      const [header, chart, legend, boards] = content(meta, m, slot, Plot, Math.max(320, body.clientWidth - 36));
+      body.replaceChildren(...[parts.includes("head") ? header : null, ...(parts.includes("chart") ? [chart, legend] : []), parts.includes("boards") ? boards : null].filter(Boolean));
     })
     .catch((err) => box.querySelector(".window-body").replaceChildren(h("p", { class: "error" }, `Couldn't load the match: ${err.message}`)));
   return box;
@@ -75,10 +87,12 @@ function content(meta, m, slot, Plot, width = 640) {
       m.players.filter((p) => p.team === team).sort((a, b) => (b.net_worth ?? 0) - (a.net_worth ?? 0)).map((p) => {
         const items = finalItems(m.items[p.player_slot] ?? [], meta);
         return h("div", { class: `pg-row${p.player_slot === slot ? " me" : ""}`, role: "listitem" },
-          h("span", { class: "pg-hero" },
+          // hero, then the player's name; another player's name opens their profile
+          h(p.player_slot !== slot && p.account_id ? "a" : "span", { class: "pg-hero", href: p.player_slot !== slot && p.account_id ? `#/player/${p.account_id}` : null,
+            "data-tip": p.player_slot !== slot && p.account_id ? `Open ${p.name ?? p.lb_name ?? "this player"}'s games` : null },
             h("img", { src: meta.heroes[p.hero_id]?.icon ?? "", alt: "" }),
             h("span", { class: "pg-name" }, h("b", {}, heroName(meta, p.hero_id)),
-              p.lb_name ? h("small", {}, p.lb_name) : p.player_slot === slot ? h("small", {}, "you") : null)),
+              p.player_slot === slot ? h("small", {}, "you") : (p.name ?? p.lb_name) ? h("small", {}, p.name ?? p.lb_name) : null)),
           h("span", { class: "pg-kda", "aria-label": "Kills / deaths / assists" }, `${p.kills}/${p.deaths}/${p.assists}`),
           h("span", { class: "pg-souls" }, soulsTag(p.net_worth)),
           h("span", { class: "pg-items" }, items.map((id) => h("span", { class: `pg-item slot-${meta.items[id]?.slot ?? "weapon"}` }, itemIcon(meta, id))),

@@ -1,6 +1,8 @@
 // Match review: your game vs leaderboard players on the same hero and playstyle.
 import { economyWindow } from "./economy.js";
 import { postGame } from "./postgame.js";
+import { soulsPane } from "./timeline.js";
+import { shootingPane } from "./shooting.js";
 import { threatList } from "./counterplay.js";
 import { gradeCard } from "./grades.js";
 import { ACTIVITY_LABEL, ACTIVITY_ORDER, activityColor, api, claudeBlock, cssVar, INVEST_BONUS, loadPlot, plotStyle, SLOT_VARS, clock, dateTime, fmtValue, getMeta, h, heroBanner, itemIcon, ordinal, pbar, pct, souls, soulsTag, stamp, swatch, tabs } from "../ui.js";
@@ -10,7 +12,7 @@ const ZONE_LABEL = {
   base_own: "own base", base_enemy: "enemy base", dead: "–",
 };
 const VERDICT_TEXT = { improve: "below most top players", strength: "better than most top players", typical: "in their usual range", style: "" };
-const TABS = [["summary", "Summary"], ["fights", "Fights"], ["deaths", "Deaths"], ["items", "Items"], ["threats", "Threats"], ["time", "Time"], ["numbers", "All numbers"]];
+const TABS = [["summary", "Summary"], ["souls", "Souls & damage"], ["shooting", "Shooting"], ["fights", "Fights"], ["deaths", "Deaths"], ["items", "Items"], ["threats", "Threats"], ["time", "Time"], ["numbers", "All numbers"]];
 
 export async function renderReview(view, matchId, accountId, params) {
   const [meta, r] = await Promise.all([getMeta(), api(`/api/review/${matchId}/${accountId}`)]);
@@ -20,17 +22,17 @@ export async function renderReview(view, matchId, accountId, params) {
 
   const head = heroBanner(meta, p.hero_id, {
     back: h("a", { class: "back", href: "#/" }, "My games"),
-    after: h("div", { class: "sub" },
+    after: [r.story?.verdict ? h("p", { class: "st-verdict" }, r.story.verdict) : null, h("div", { class: "sub" },
       stamp(r.match.won ? "Won" : "Lost", { won: r.match.won }),
       h("span", {}, h("b", {}, `${p.kills}/${p.deaths}/${p.assists}`), " K/D/A"),
       h("span", {}, h("b", {}, soulsTag(p.net_worth))),
       h("span", {}, h("b", {}, clock(r.match.duration_s)), " long"),
       p.lane ? h("span", {}, h("b", {}, p.lane), " lane") : null,
       h("span", {}, dateTime(r.match.start_time)),
-      h("a", { class: "chip", href: `#/match/${matchId}?slot=${p.slot}` }, "Open replay")),
+      h("a", { class: "chip", href: `#/match/${matchId}?slot=${p.slot}` }, "Open replay"))],
   });
 
-  const panes = { summary: summaryPane, fights: fightsPane, deaths: deathsPane, items: itemsPane, threats: threatsPane, time: timePane, numbers: numbersPane };
+  const panes = { summary: summaryPane, souls: soulsPane, shooting: shootingPane, fights: fightsPane, deaths: deathsPane, items: itemsPane, threats: threatsPane, time: timePane, numbers: numbersPane };
   view.replaceChildren(head, tabs(TABS, tab, (k) => (k === "summary" ? base : `${base}?tab=${k}`)), panes[tab](r, meta, matchId, accountId));
   view.style.setProperty("--hero", meta.heroes[p.hero_id]?.color ?? "");
   return null;
@@ -47,7 +49,7 @@ function summaryPane(r, meta, matchId, accountId) {
   const byKey = Object.fromEntries(r.comparisons.map((c) => [c.key, c]));
   const gaps = r.improve.slice(0, 4).map((k) => byKey[k]);
   const style = r.style;
-  const context = style ? h("p", { class: "lede", style: { marginBottom: "1.25rem" } },
+  const context = style ? h("p", { class: "lede", style: { marginBottom: "1.25rem", maxWidth: "none" } },
     "Played closest to the ", h("strong", {}, style.name), ` style (${pct(style.share)} of top players' ${r.player.hero} games). `,
     `Compared with ${r.reference.games} games by ${r.reference.label}`,
     r.peers ? ` and ${r.peers.games} games by ${r.peers.label}` : "",
@@ -71,7 +73,7 @@ function summaryPane(r, meta, matchId, accountId) {
       pbar(c)))) : h("p", { class: "muted" }, "Nothing clearly below the benchmark."),
     h("p", { class: "small muted", style: { marginTop: "0.9rem" } }, "Dot: where your game lands among top players' games. Grey band: their middle half. \"Your level\" is the median of recent games by players you get matched with."));
 
-  const lobby = r.lobby?.metrics?.length ? h("div", { class: "panel", style: { marginTop: "1rem" } },
+  const lobby = r.lobby?.metrics?.length ? h("div", { class: "panel" },
     h("h3", { style: { marginBottom: "0.7rem" } }, "In this lobby"),
     h("ul", { class: "rank-list" }, r.lobby.metrics.map((m) =>
       h("li", {}, m.label, h("span", {}, h("b", {}, ordinal(m.rank)), ` of ${m.of}`)))),
@@ -81,8 +83,124 @@ function summaryPane(r, meta, matchId, accountId) {
 
   const econ = economyWindow(r.economy, { tierName, title: "Souls you earned by 10:00, by source",
     note: "Trooper souls come in two parts: the last hit, then an orb you have to shoot before the enemy denies it." });
-  return h("div", {}, olderNote(r, meta), gradeCard(meta, r.grade, r.lobby_grades), postGame(meta, matchId, r.player.slot), context,
-    h("div", { class: "split" }, written, h("div", {}, gapList, lobby)), econ ? h("div", { style: { marginTop: "1.6rem" } }, econ) : null);
+  const mvp = r.story?.mvp ?? null;
+  const cards = findingCards(r.story, matchId, r.player.slot, r.player.account_id);
+  const grade = gradeCard(meta, r.grade, r.lobby_grades, { gameMvp: mvp ? (mvp[String(r.player.slot)] ?? 0) : null, mvpBySlot: mvp });
+  // the grade and both teams' boards first (what you look at first after a game), then how the game
+  // went, the win chance, the cards, and the rest
+  return h("div", {}, olderNote(r, meta),
+    grade ? h("div", { class: "st-grade" }, grade) : null,
+    postGame(meta, matchId, r.player.slot, { parts: ["boards"], title: "Both teams", note: "Final builds" }),
+    postGame(meta, matchId, r.player.slot, { parts: ["head", "chart"], title: "How the game went", note: "Your team's soul lead and team fights" }),
+    winChance(matchId, accountId, r.player.slot),
+    cards, context,
+    h("div", { class: "rv-pair" }, gapList, lobby), econ ? h("div", { style: { marginTop: "1.6rem" } }, econ) : null,
+    written ? h("div", { style: { marginTop: "1.6rem" } }, written) : null);  // the optional Claude rewrite, last
+}
+
+// Win chance over the game and the moments that moved it most (winprob.py). Each moment is labelled with
+// its own change in points ("−32", "+18"), on the chart and in the lists, so the two read together
+// without letters or numbers that could be confused with the finding cards.
+const REPLAY_LEAD_S = 15;  // replay links open this long before the moment
+const OBJ_SHORT = { guardian: "Guardian", walker: "Walker", base_guardian: "Base Guardian", shrine: "Shrine" };
+const YOU_IN_FIGHT = { "died first": "you died first", died: "you died", dead: "you were dead already", elsewhere: "you weren't there", farming: "you were farming elsewhere" };
+
+function describeMoment(m) {
+  let parts;
+  if (m.fights.length > 2) {  // a long stretch of fighting: totals, not a list
+    const n = (r) => m.fights.filter((f) => f.result === r).length;
+    const k = m.fights.reduce((a, f) => a + f.killed, 0), l = m.fights.reduce((a, f) => a + f.lost, 0);
+    const away = m.fights.filter((f) => ["elsewhere", "farming"].includes(f.you)).length;
+    const died = m.fights.filter((f) => ["died", "died first"].includes(f.you)).length;
+    parts = [`${m.fights.length} team fights in a row: won ${n("won")}, lost ${n("lost")}, kills ${k}–${l}` +
+      (died || away ? ` (${[died ? `you died in ${died}` : "", away ? `weren't in ${away}` : ""].filter(Boolean).join(", ")})` : "")];
+  } else {
+    parts = m.fights.map((f) => {
+      const what = f.result === "won" ? `won a fight ${f.killed}–${f.lost}` : f.result === "lost" ? `lost a fight ${f.killed}–${f.lost}` : `traded ${f.killed}–${f.lost} in a fight`;
+      return YOU_IN_FIGHT[f.you] ? `${what} (${YOU_IN_FIGHT[f.you]})` : what;
+    });
+  }
+  const obj = (os) => os.map((o) => `${OBJ_SHORT[o.objective] ?? o.objective}${o.lane ? ` (${o.lane})` : ""}`).join(", ");
+  if (m.taken.length) parts.push(`took ${obj(m.taken)}`);
+  if (m.lost.length) parts.push(`lost ${obj(m.lost)}`);
+  const lone = m.your_deaths.filter((d) => !m.fights.length);
+  if (lone.length) parts.push(`you died${lone[0].killer ? ` to ${lone[0].killer}` : ""}`);
+  const s = parts.join("; ") || "souls changed hands";
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
+function winChance(matchId, accountId, slot) {
+  const box = h("section", { class: "window wp" },
+    h("header", { class: "window-title" }, h("h2", {}, "Win chance"), h("small", {}, "Your team's, from souls, kills and structures at each moment")),
+    h("div", { class: "window-body" }, h("p", { class: "loading" }, "Working out the win chance…")));
+  Promise.all([api(`/api/review/${matchId}/${accountId}/moments`), loadPlot()]).then(([d, Plot]) => {
+    const body = box.querySelector(".window-body");
+    if (!d.available) { box.remove(); return; }
+    const pts = d.curve.map(([t, p]) => ({ t: t / 60, p }));
+    const pts100 = (m) => Math.round((m.after - m.before) * 100);
+    const tagOf = (m) => `${pts100(m) > 0 ? "+" : "−"}${Math.abs(pts100(m))}`;
+    const cost = d.cost.map((m) => ({ ...m, tag: tagOf(m) })), won = d.won.map((m) => ({ ...m, tag: tagOf(m) }));
+    // labels of moments close together go on two rows so they don't overlap
+    const byTime = [...cost, ...won].sort((a, b) => a.start - b.start);
+    byTime.forEach((m, i) => { const prev = byTime[i - 1]; m.row = prev && (m.start + m.end) / 2 - (prev.start + prev.end) / 2 < 150 && !prev.row ? 1 : 0; });
+    const band = (ms, color) => [
+      Plot.rectX(ms, { x1: (m) => m.start / 60, x2: (m) => m.end / 60, y1: 0, y2: 1, fill: color, fillOpacity: 0.18 }),
+      Plot.text(ms, { x: (m) => (m.start + m.end) / 120, y: (m) => (m.row ? 0.86 : 0.97), text: "tag", fill: color, fontWeight: 700, fontSize: 12,
+        stroke: cssVar("--soot"), strokeWidth: 3, paintOrder: "stroke" }),
+    ];
+    const chart = Plot.plot({
+      width: Math.max(320, body.clientWidth - 36), height: 170, marginLeft: 52, marginRight: 14, style: plotStyle(),
+      x: { label: null, tickFormat: (v) => `${v}:00`, ticks: 8 },
+      y: { label: null, domain: [0, 1], ticks: [0, 0.25, 0.5, 0.75, 1], tickFormat: (v) => `${Math.round(v * 100)}%`, grid: true },
+      marks: [...band(cost, cssVar("--stamp")), ...band(won, cssVar("--good")),
+        Plot.ruleY([0.5], { stroke: cssVar("--bone-3"), strokeOpacity: 0.6 }),
+        Plot.line(pts, { x: "t", y: "p", stroke: cssVar("--bone"), strokeWidth: 2 }),
+        Plot.tip(pts, Plot.pointerX({ x: "t", y: "p", title: (x) => `${clock(x.t * 60)}: ${Math.round(x.p * 100)}% to win` }))],
+    });
+    chart.setAttribute("aria-label", "Your team's win chance over the game");
+    const at = (t) => `#/match/${matchId}?slot=${slot}&t=${Math.max(0, Math.round(t) - REPLAY_LEAD_S)}`;
+    const row = (m) => h("li", {},
+      h("b", { class: "wp-tag" }, m.tag),
+      h("a", { href: at(Math.min(m.t, m.start + 5)), "data-tip": `Opens the replay ${REPLAY_LEAD_S} seconds before` }, `${clock(m.t)}`),
+      h("span", { class: "wp-delta" }, `${Math.round(m.before * 100)}% → ${Math.round(m.after * 100)}%`),
+      h("span", {}, describeMoment(m)));
+    const list = (title, ms, cls) => h("div", { class: `wp-col ${cls}` }, h("h3", {}, title, h("small", {}, " points of win chance")),
+      ms.length ? h("ul", {}, ms.map(row)) : h("p", { class: "small muted" }, "Nothing that moved it by 5 points or more."));
+    const quiet = !cost.length && !won.length;
+    body.replaceChildren(...[
+      h("div", { class: "chart" }, chart),
+      quiet ? h("p", { class: "lede" }, "No single fight or structure moved it by 5 points or more: the game was decided by souls gathered between fights.") : null,
+      quiet ? null : h("div", { class: "wp-lists" }, list("Cost your team most", cost, "wp-down"), list("Won your team most", won, "wp-up")),
+      d.between_share != null && !quiet ? h("p", { class: "small muted" }, `${Math.round(d.between_share * 100)}% of the change happened between these moments, mostly souls gathered between fights. Times open the replay ${REPLAY_LEAD_S} seconds before.`) : null,
+      h("p", { class: "small muted" }, `From a model fitted on ${d.model.matches?.toLocaleString() ?? "the benchmark"} high-level games and checked on lower-rank games. It sees souls, kills and structures, not positions or items: read it as a guide to which moments mattered, not a verdict on who was right.`)].filter(Boolean));
+  }).catch(() => box.remove());
+  return box;
+}
+
+// The finding cards (story.py): what went wrong, the evidence with replay times, what it cost, one thing
+// to do next game, and whether the same thing happened in your previous reviewed games.
+function findingCards(st, matchId, slot, account) {
+  if (!st?.findings?.length) return null;
+  const at = (t) => `#/match/${matchId}?slot=${slot}&t=${Math.max(0, t - REPLAY_LEAD_S)}`;
+  return h("section", { class: "st-findings", "aria-label": "What cost you most" },
+    h("h2", { class: "st-title" }, "What cost you most"),
+    h("div", { class: "st-grid" }, st.findings.map((f, i) => {
+      const hits = f.history.filter((x) => x.hit).length;
+      return h("article", { class: "st-card" },
+        h("span", { class: "st-area" }, h("i", { class: "st-n", "aria-hidden": "true" }, i + 1), f.area),
+        h("h3", {}, f.title),
+        h("p", { class: "st-ev" }, f.evidence),
+        f.times.length ? h("p", { class: "st-times" }, "Watch ", f.times.map((t, i) => [i ? ", " : "", h("a", { href: at(t.t) }, t.label)])) : null,
+        f.cost ? h("p", { class: "st-cost" }, h("b", {}, "Cost "), f.cost) : null,
+        f.key === "lane" ? h("p", { class: "st-times" }, h("a", { href: `#/review/${matchId}/${account}?tab=souls` }, "How this lane matchup usually goes at your rank")) : null,
+        h("p", { class: "st-fix" }, h("b", {}, "Next game "), f.fix),
+        f.history.length ? h("p", { class: "st-hist" },
+          h("span", { class: "st-dots", role: "img", "aria-label": `${hits} of ${f.history.length} previous games` },
+            f.history.map((x) => h("a", { class: x.hit ? "hit" : "", href: `#/review/${x.match_id}/${account}`,
+              "data-tip": x.hit ? "Same problem in this game" : "Not in this game" }))),
+          hits ? `also in ${hits} of your previous ${f.history.length} reviewed games` : `first time in your last ${f.history.length} reviewed games`) : null);
+    })),
+    h("p", { class: "small muted" }, `Picked from this game's numbers against players at your level, worst first. Times open the replay ${REPLAY_LEAD_S} seconds earlier. Dots: your previous reviewed games, oldest on the left.`));
 }
 
 const FIGHT_STATUS = {

@@ -162,20 +162,46 @@ def _stacks_part(paths: Paths, stem: str, ids: list[int], abilities: dict[int, l
     return pl.concat(frames, how="vertical_relaxed") if frames else pl.DataFrame(schema=STACK_SCHEMA)
 
 
-def backfill_stacks(paths: Paths) -> int:
-    """hero_stacks for parts built before the table existed, read from the raw matches (about 9 ms a game).
+def _range_part(paths: Paths, stem: str, ids: list[int], assets: Assets | None = None) -> pl.DataFrame:
+    from .bullets import RANGE_SCHEMA, bullet_range_table
+
+    assets = assets or Assets.load(paths, with_minimap=False)
+    frames = []
+    for m in ids:
+        f = paths.raw_file(int(m))
+        if not f.exists():
+            continue
+        try:
+            info = json.loads(gzip.decompress(f.read_bytes()))["match_info"]
+            frames.append(bullet_range_table(int(info["match_id"]), info, assets.weapons, assets.range_items))
+        except Exception as e:  # one bad file must not stop the backfill
+            print(f"  ! {f.name}: {e!r}")
+    return pl.concat(frames, how="vertical_relaxed") if frames else pl.DataFrame(schema=RANGE_SCHEMA)
+
+
+# Tables read from the raw matches alone, backfilled through a staging folder (backfill_staged).
+STAGED = {"hero_stacks": _stacks_part, "bullet_range": _range_part}
+
+
+def backfill_staged(paths: Paths, table: str) -> int:
+    """A STAGED table for parts built before it existed, read from the raw matches (about 10 ms a game).
     Parts go to a staging folder that becomes the table when complete, so the dataset doesn't reload once
     per part while this runs (the server starts it in the background)."""
-    final, staging = paths.table_dir("hero_stacks"), paths.tables / "hero_stacks.staging"
+    final, staging = paths.table_dir(table), paths.tables / f"{table}.staging"
     if final.exists():
         return 0
     staging.mkdir(parents=True, exist_ok=True)
     done = {p.stem for p in staging.glob("part-*.parquet")}
-    abilities = Assets.load(paths, with_minimap=False).abilities
+    fn = STAGED[table]
+    assets = Assets.load(paths, with_minimap=False)  # once, not per part
+    if table == "hero_stacks":
+        fn = lambda p, s, i: _stacks_part(p, s, i, assets.abilities)  # noqa: E731
+    elif table == "bullet_range":
+        fn = lambda p, s, i: _range_part(p, s, i, assets)  # noqa: E731
     todo = sorted(_parts(paths, "matches") - done)
     for stem in todo:
         ids = pl.read_parquet(paths.table_dir("matches") / f"{stem}.parquet", columns=["match_id"])["match_id"].to_list()
-        _write(staging / f"{stem}.parquet", [_stacks_part(paths, stem, ids, abilities)])
+        _write(staging / f"{stem}.parquet", [fn(paths, stem, ids)])
     if final.exists():  # a build wrote new parts meanwhile: move ours in beside them
         for f in staging.glob("part-*.parquet"):
             if not (final / f.name).exists():
@@ -186,13 +212,17 @@ def backfill_stacks(paths: Paths) -> int:
     return len(todo)
 
 
+def backfill_stacks(paths: Paths) -> int:
+    return backfill_staged(paths, "hero_stacks")
+
+
 BACKFILL = {"sources": _sources_part, "activity_minutes": _activity_part, "player_extra": _extra_part}
 
 
 def backfill(paths: Paths) -> int:
     """Write missing tables for already-built parts (same part name), so a new table needs no full rebuild."""
-    done = add_shot_columns(paths) + backfill_stacks(paths)
-    for table, fn in {**BACKFILL, "hero_stacks": _stacks_part}.items():
+    done = add_shot_columns(paths) + sum(backfill_staged(paths, t) for t in STAGED)
+    for table, fn in {**BACKFILL, **STAGED}.items():
         missing = sorted(_parts(paths, "matches") - _parts(paths, table))
         if missing:
             print(f"backfilling {table} for {len(missing)} parts")

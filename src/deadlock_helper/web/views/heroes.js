@@ -1,4 +1,5 @@
 // Hero grid and hero detail: movement by minute, item timings, buys against an enemy.
+import { heroShootingSection } from "./shooting.js";
 import { ranksSection } from "./heroranks.js";
 import { abilityBody, abilityIcon, ACTIVITY_LABEL, ACTIVITY_ORDER, activityColor, api, clock, investCards, itemTimeline, slotLegend, cssVar, getMeta, h, heroBanner, heroIcon, heroName, heroVars, itemIcon, loadPlot, nameArt, pct, plotStyle, rateRange, segmented, shopCard, SLOT_VARS, souls, sortableTable, swatch, tabs, tilt, ZONE_VARS } from "../ui.js";
 
@@ -43,7 +44,7 @@ const TYPES = [
 const TYPE_ONE = { assassin: "Assassin", marksman: "Marksman", mystic: "Mystic", brawler: "Brawler", healer: "Healer" };
 const typeLabel = (t) => TYPE_ONE[t] ?? t ?? "";
 
-const HERO_TABS = [["styles", "Playstyles"], ["ranks", "By rank"], ["abilities", "Abilities"], ["players", "Top players"], ["builds", "Builds"], ["lanes", "Lanes"], ["items", "Item timings"], ["movement", "Movement"], ["counters", "Against enemies"]];
+const HERO_TABS = [["styles", "Playstyles"], ["ranks", "By rank"], ["abilities", "Abilities"], ["players", "Top players"], ["builds", "Builds"], ["lanes", "Lanes"], ["items", "Item timings"], ["movement", "Movement"], ["shooting", "Shooting"], ["counters", "Against enemies"]];
 const audience = (top) => (top ? "leaderboard players" : "players in these matches");
 const topParam = (top) => (top ? "?top=1" : "");
 
@@ -279,7 +280,7 @@ export async function renderHero(view, heroId, params) {
   }
   const panes = { abilities: () => abilitiesSection(heroId, meta, name, d.ability_usage), players: () => topPlayersSection(heroId, meta, name), styles: () => stylesSection, items: () => itemsSection, movement: () => movement, counters: () => counters,
     builds: () => buildsSection(heroId, meta, name), lanes: () => lanesSection(heroId, meta, name, top),
-    ranks: () => ranksSection(heroId, meta, name, params, link) };
+    ranks: () => ranksSection(heroId, meta, name, params, link), shooting: () => heroShootingSection(heroId, meta, name) };
   view.style.setProperty("--hero", meta.heroes[heroId]?.color ?? "");
   view.replaceChildren(head, tabBar, panes[tab]());
   if (tab === "counters" && opponents.length) loadCounters(vsSelect.value);

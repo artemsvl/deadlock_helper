@@ -12,6 +12,7 @@ from typing import Any
 import polars as pl
 
 from . import sketch
+from .bullets import range_reference
 from .analysis import Dataset
 from .assets import Assets
 from .features import NEAR
@@ -79,8 +80,9 @@ METRICS = [
            "from breakables and statues"),
     Metric("hero_damage_per_min", "Hero damage per minute", "Fighting", +1, "number", 1.0),
     Metric("kill_participation", "Kill participation", "Fighting", +1, "pct", 0.8),
-    # Shots split by target instead of one accuracy: the game counts hits on heroes but not misses on them,
-    # so overall accuracy rises with farming (troopers and camps rarely dodge) and says little about aim.
+    # Shots split by target instead of one accuracy: the stat snapshot counts hits on heroes but not misses on
+    # them, so overall accuracy rises with farming (troopers and camps rarely dodge) and says little about aim.
+    # The game's own counters (bullets.py) do count shots at heroes: hero_accuracy below.
     Metric("hero_hits_per_min", "Bullets landed on heroes per minute", "Fighting", +1, "count", 0.6,
            "how often your gun reaches enemy heroes; damage per bullet comes from your items"),
     Metric("other_hits_per_min", "Bullets landed on troopers, camps and objectives per minute", "Fighting", +1, "count", 0.4,
@@ -91,6 +93,12 @@ METRICS = [
     Metric("accuracy", "Shot accuracy (all targets)", "Fighting", +1, "pct", 0.3,
            "hits divided by all shots, on heroes, troopers, camps and objectives alike, so farming with your gun raises it"),
     Metric("headshot_rate", "Headshot rate on heroes", "Fighting", +1, "pct", 0.6),
+    Metric("hero_accuracy", "Accuracy on heroes", "Fighting", +1, "pct", 0.6,
+           "the game's own count of bullets fired at enemy heroes and how many landed"),
+    Metric("bullet_close_share", "Bullet damage dealt within 20 m", "Fighting", +1, "pct", 0.5,
+           "most guns lose damage past about 20 m: see the Shooting tab for your hero's fall-off"),
+    Metric("bullet_far_share", "Bullet damage dealt from 40 m or more", "Fighting", 0, "pct", 0.0,
+           "long shots, where most guns deal a fraction of their damage"),
     # only heroes that build stacks on an ability (features.hero_stacks_table); labelled per hero in build_review
     Metric("ability_stacks", "Ability stacks", "Fighting", +1, "count", 0.5, "stacks the hero builds on an ability over a game"),
     Metric("left_lane_s", "First left lane for 20 s+", "Movement", 0, "time"),
@@ -152,6 +160,10 @@ def build_review(
             feats = {**feats, **{k: v for k, v in extra.row(0, named=True).items() if k not in ("match_id", "player_slot")}}
             if feats.get("unspent_per_min") is not None and feats.get("souls_per_min"):
                 feats["unspent_minutes"] = feats["unspent_per_min"] / feats["souls_per_min"]
+    if "bullet_range" in tables and tables["bullet_range"].height:
+        br = tables["bullet_range"].filter(pl.col("player_slot") == slot)
+        if br.height:
+            feats = {**feats, **{k: v for k, v in br.row(0, named=True).items() if k not in ("match_id", "player_slot")}}
     stack_ability = None
     if "hero_stacks" in tables and tables["hero_stacks"].height:
         st = tables["hero_stacks"].filter(pl.col("player_slot") == slot)
@@ -200,7 +212,8 @@ def build_review(
         all_grades = grades.grade_match(grades.match_rows(tables), gref)
         grade = all_grades.get(int(slot))
         lobby_grades = sorted(({"slot": s, "hero_id": g["hero_id"], "team": int(players.filter(pl.col("player_slot") == s)["team"][0]),
-                                "letter": g["letter"], "pct": g["pct"], "place": g["place"], "award": g["award"], "you": s == slot}
+                                "letter": g["letter"], "pct": g["pct"], "place": g["place"], "award": g["award"], "you": s == slot,
+                                "team_place": g["team_place"], "team_of": g["team_of"], "of": g["of"], "categories": g["categories"]}
                                for s, g in all_grades.items()), key=lambda x: x["place"])
     improve = sorted((c for c in comparisons if c["verdict"] == "improve"), key=lambda c: -c["severity"])
     strengths = sorted((c for c in comparisons if c["verdict"] == "strength"), key=lambda c: -c["severity"])
@@ -230,7 +243,17 @@ def build_review(
         "damage_taken": _damage_taken(feats, my_items, assets, ref),
         "lobby": _lobby(tables, slot, team, me["laning_lane"], assets),
         "fights": _fights(tables, slot, team, assets, info),
+        "range": _range(tables, slot, hero_id, info, assets, {"top": ref, "level": peer_ref, "tier": tier_ref}),
     }
+
+
+def _range(tables, slot, hero_id, info, assets, refs) -> dict[str, Any] | None:
+    from .bullets import range_review
+
+    items = [{"item_id": r["item_id"], "name": assets.items[r["item_id"]].name if r["item_id"] in assets.items else str(r["item_id"]),
+              "bought_at_s": r["bought_at_s"], "sold_at_s": r["sold_at_s"]}
+             for r in tables["items"].filter((pl.col("player_slot") == slot) & (pl.col("item_type") == "upgrade")).iter_rows(named=True)]
+    return range_review(info, slot, assets.weapons.get(hero_id), items, assets.range_items, refs)
 
 
 def _fights(tables: dict[str, pl.DataFrame], slot: int, team: int, assets: Assets, info: dict[str, Any] | None = None) -> list[dict[str, Any]]:
@@ -521,6 +544,7 @@ def summarize_reference(dataset: Dataset, frame: pl.DataFrame, label: str) -> di
     out: dict[str, Any] = {"n": f.height, "label": label,
                            "m": {m.key: sketch.make(f[m.key]) for m in METRICS if m.key in f.columns}}
     out["eco"] = _economy_median(f)
+    out["range"] = range_reference(f)
     out["bullet_med"] = (float(f["bullet_share_taken"].drop_nulls().median())
                          if "bullet_share_taken" in f.columns and f["bullet_share_taken"].drop_nulls().len() else None)
     inv = dataset.invest_reference(frame)

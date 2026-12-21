@@ -9,8 +9,11 @@ Tiers use the match's average badge, tier*10+1 .. tier*10+6, as ladder.py does.
 from __future__ import annotations
 
 import json
+import os
+import threading
 import time
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlencode
 
@@ -38,14 +41,45 @@ def _badges(tier: int) -> dict[str, int]:
     return {"min_average_badge": tier * 10 + 1, "max_average_badge": tier * 10 + 6}
 
 
+_refreshing: set[str] = set()
+_refresh_lock = threading.Lock()
+
+
+def _store(f: Path, data: Any) -> None:
+    f.parent.mkdir(parents=True, exist_ok=True)
+    tmp = f.with_name(f"{f.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    tmp.write_text(json.dumps(data))
+    tmp.replace(f)
+
+
 def _cached(paths: Paths, key: str, fetch: Callable[[], Any]) -> Any:
+    """A day of disk cache. Past a day the old copy is served at once and refreshed in the background:
+    a full tab is 22 analytics calls that can take over a minute, and the page shouldn't wait on them."""
     f = paths.root / "cache" / "heroranks" / f"{key}.json"
-    if f.exists() and time.time() - f.stat().st_mtime < MAX_AGE_S:
-        return json.loads(f.read_text())
+    if f.exists():
+        try:
+            data = json.loads(f.read_text())
+        except ValueError:
+            data = None
+        if data is not None:
+            if time.time() - f.stat().st_mtime >= MAX_AGE_S:
+                with _refresh_lock:
+                    start = key not in _refreshing
+                    _refreshing.add(key)
+                if start:
+                    def refresh() -> None:
+                        try:
+                            fresh = fetch()
+                            if fresh:
+                                _store(f, fresh)
+                        finally:
+                            with _refresh_lock:
+                                _refreshing.discard(key)
+                    threading.Thread(target=refresh, daemon=True).start()
+            return data
     data = fetch()
     if data:
-        f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_text(json.dumps(data))
+        _store(f, data)
     return data
 
 

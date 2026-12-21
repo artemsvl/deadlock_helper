@@ -37,15 +37,41 @@ function fmtMeasure(m) {
 }
 
 // the review's grade card: letter, place in this game, award, the five categories against the lobby and the team
-export function gradeCard(meta, g, lobby, { you = "You" } = {}) {
+export function gradeCard(meta, g, lobby, { you = "You", gameMvp = null, mvpBySlot = null } = {}) {
   if (!g) return null;
+  // Every hero in the lobby row is a button: it shows that player's grade and breakdown in the same card
+  // (the review keeps every player's categories). Your own is shown first; your icon goes back to it.
+  const mine = (lobby ?? []).find((p) => p.you);
+  const card = h("section", { class: "gr-card" });
+  const render = (slot) => {
+    const other = slot != null && mine && slot !== mine.slot ? (lobby ?? []).find((p) => p.slot === slot && p.categories) : null;
+    const cur = other ?? g;
+    const who = other ? heroName(meta, other.hero_id) : you;
+    const gm = other ? (mvpBySlot?.[String(other.slot)] ?? 0) : gameMvp;
+    card.replaceChildren(...gradeCardBody(meta, cur, lobby, { you: who, gameMvp: gm, mvpBySlot, other: !!other, selected: other ? other.slot : mine?.slot, onPick: render }));
+  };
+  render(null);
+  return card;
+}
+
+function gradeCardBody(meta, g, lobby, { you, gameMvp, mvpBySlot, other, selected, onPick }) {
+  const their = other ? "their" : "your";
+  // the game's own end-screen MVP ranking (its top three only), next to ours: they're made differently,
+  // so a big disagreement is worth saying out loud
+  const mvpLine = gameMvp == null ? null : h("p", { class: "gr-mvp" },
+    gameMvp ? h("span", {}, "The game's own MVP ranking: ", h("b", {}, ordinal(gameMvp))) : h("span", {}, "Outside the game's own top three"),
+    (gameMvp && g.place > 6) || (!gameMvp && g.place <= 2)
+      ? h("span", { class: "muted" }, gameMvp
+        ? " — it rated this game higher than the grade does. The grade compares each number with games on the same hero."
+        : " — the grade rates this game higher. The grade compares each number with games on the same hero; the game's ranking doesn't say how it's made.")
+      : null);
   const cat = (c) => h("details", { class: "gr-cat" },
     h("summary", {},
       h("span", { class: "nm" }, c.label, c.weight != null ? h("small", { class: "gr-w", "data-tip": `${c.label} makes up ${pc(c.weight)} of the grade` }, `counts ${pc(c.weight)}`) : null),
       h("span", { class: "gr-track", "aria-hidden": "true" },
         h("i", { class: "fill", style: { width: `${c.you * 100}%` } }),
         h("i", { class: "mk lobby", style: { left: `${c.lobby * 100}%` }, "data-tip": `Lobby average: better than ${pc(c.lobby)} of ${BENCH} on their heroes` }),
-        h("i", { class: "mk team", style: { left: `${c.team * 100}%` }, "data-tip": `Your team's average: better than ${pc(c.team)} of ${BENCH} on their heroes` })),
+        h("i", { class: "mk team", style: { left: `${c.team * 100}%` }, "data-tip": `${other ? "Their" : "Your"} team's average: better than ${pc(c.team)} of ${BENCH} on their heroes` })),
       h("b", { "data-tip": `Better than ${pc(c.you)} of ${BENCH} on this hero` }, pc(c.you))),
     h("ul", {}, c.measures.map((m) => h("li", {}, h("span", {}, m.label), h("b", {}, fmtMeasure(m)),
       h("span", { class: "muted" }, m.pct == null ? "no data in this game" : `better than ${pc(m.pct)}`)))));
@@ -54,27 +80,35 @@ export function gradeCard(meta, g, lobby, { you = "You" } = {}) {
   const sorted = [...g.categories].sort((a, b) => pull(b) - pull(a));
   const up = sorted[0], down = sorted.at(-1);
   const why = [
-    up.you - up.lobby > 0.04 ? `${up.label} lifted it (better than ${pc(up.you)} of games on your hero; lobby average ${pc(up.lobby)})` : null,
+    up.you - up.lobby > 0.04 ? `${up.label} lifted it (better than ${pc(up.you)} of games on ${their} hero; lobby average ${pc(up.lobby)})` : null,
     down.you - down.lobby < -0.04 ? `${down.label.toLowerCase()} held it back (better than ${pc(down.you)}; lobby average ${pc(down.lobby)})` : null,
   ].filter(Boolean).join("; ");
   const teams = [0, 1].map((t) => (lobby ?? []).filter((p) => p.team === t));
-  return h("section", { class: "gr-card" },
+  return [
     h("div", { class: "gr-head" },
       gradeBadge(g.letter, { size: "xl" }),
       h("div", {},
-        h("h3", {}, "Game grade"),
+        h("h3", {}, other ? `Game grade: ${you}` : "Game grade"),
         h("p", { class: "gr-place" }, h("b", {}, `${ordinal(g.place)} of ${g.of}`), " in this game",
-          g.team_place ? h("span", { class: "muted" }, ` · ${ordinal(g.team_place)} of ${g.team_of} on your team`) : null,
+          g.team_place ? h("span", { class: "muted" }, ` · ${ordinal(g.team_place)} of ${g.team_of} on ${their} team`) : null,
           g.award ? h("span", { class: "gr-award-text" }, AWARD_TEXT[g.award]) : null),
+        mvpLine,
         h("p", { class: "gr-why" }, `Better than ${pct(g.pct)} of graded games on this hero. `, why ? `${why.charAt(0).toUpperCase()}${why.slice(1)}.` : ""),
         h("a", { class: "gr-help", href: GRADE_HELP }, "How grades are made"))),
     h("div", { class: "gr-cats" },
-      h("div", { class: "gr-legend", "aria-hidden": "true" }, h("span", {}, h("i", { class: "sw" }), `${you}: better than this share of ${BENCH} on your hero`), h("span", {}, h("i", { class: "mk lobby" }), "lobby average"), h("span", {}, h("i", { class: "mk team" }), "your team")),
+      h("div", { class: "gr-legend", "aria-hidden": "true" }, h("span", {}, h("i", { class: "sw" }), `${you}: better than this share of ${BENCH} on ${their} hero`), h("span", {}, h("i", { class: "mk lobby" }), "lobby average"), h("span", {}, h("i", { class: "mk team" }), `${their} team`)),
       g.categories.map(cat),
-      h("p", { class: "note-line" }, "Open a category for its measures.")),
+      h("p", { class: "note-line" }, "Open a category for its measures. Click any hero below for their grade.")),
     lobby?.length ? h("div", { class: "gr-lobby" },
-      teams.map((ps, t) => h("div", { class: "gr-team" }, ps.map((p) => h("span", { class: `gr-player${p.you ? " you" : ""}`, "data-tip": `${heroName(meta, p.hero_id)}: ${p.letter}, ${ordinal(p.place)} in the game` },
-        heroIcon(meta, p.hero_id, { small: true }), gradeBadge(p.letter, { size: "sm", award: p.award })))))) : null);
+      teams.map((ps) => h("div", { class: "gr-team" }, ps.map((p) => {
+        const can = !!p.categories || p.you;
+        return h(can ? "button" : "span", {
+          class: `gr-player${p.you ? " you" : ""}${p.slot === selected ? " sel" : ""}`, ...(can ? { type: "button", "aria-pressed": String(p.slot === selected), onclick: () => onPick(p.you ? null : p.slot) } : {}),
+          "data-tip": `${heroName(meta, p.hero_id)}${p.you ? " (you)" : ""}: ${p.letter}, ${ordinal(p.place)} in the game${can ? ". Click for the breakdown" : ""}` },
+          heroIcon(meta, p.hero_id, { small: true }), gradeBadge(p.letter, { size: "sm", award: p.award }),
+          mvpBySlot?.[String(p.slot)] ? h("small", { class: "gr-gmvp", "data-tip": "The game's own MVP ranking" }, `#${mvpBySlot[String(p.slot)]}`) : null);
+      })))) : null,
+  ].filter(Boolean);
 }
 
 // the About page section: how a grade is made, in plain words, with the numbers behind the choices

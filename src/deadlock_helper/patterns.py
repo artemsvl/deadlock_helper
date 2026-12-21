@@ -7,6 +7,8 @@ Built from per-match reviews (review.py), which are cached on disk per match and
 from __future__ import annotations
 
 import json
+import os
+import threading
 from collections import Counter, defaultdict
 from typing import Any
 
@@ -27,6 +29,7 @@ FAMILY = {
     "first_3200_s": "items", "first_6400_s": "items", "unspent_at_death": "items",
     "hero_damage_per_min": "fighting", "kill_participation": "fighting",
     "hero_hits_per_min": "aim", "misses_per_min": "aim", "headshot_rate": "aim", "accuracy": "aim",
+    "hero_accuracy": "aim", "bullet_close_share": "aim",
     "other_hits_per_min": "souls",
 }
 MIN_GAMES = 3
@@ -41,14 +44,36 @@ def load_cached_review(paths: Paths, match_id: int, account_id: int, version: st
     path = review_cache_path(paths, match_id, account_id)
     if not path.exists():
         return None
-    data = json.loads(path.read_text())
+    try:
+        data = json.loads(path.read_text())
+    except ValueError:  # a half-written file: build the review again
+        return None
     return data["review"] if data.get("version") == version else None
+
+
+def cached_reviews(paths: Paths, account_id: int, before: str | None = None, limit: int = 10) -> list[dict[str, Any]]:
+    """This account's cached reviews of any data version, newest first, optionally only games that
+    started before `before` (a start_time string). No downloads: games never reviewed are skipped."""
+    out = []
+    for f in (paths.root / "cache" / "review_data").glob(f"*_{account_id}.json"):
+        try:
+            r = json.loads(f.read_text())["review"]
+            start = str(r["match"]["start_time"])
+        except (ValueError, KeyError, TypeError):
+            continue
+        if before is None or start < str(before):
+            out.append((start, r))
+    out.sort(key=lambda x: x[0], reverse=True)
+    return [r for _, r in out[:limit]]
 
 
 def save_review(paths: Paths, match_id: int, account_id: int, version: str, review: dict[str, Any]) -> None:
     path = review_cache_path(paths, match_id, account_id)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"version": version, "review": review}, default=str))
+    # written aside and moved into place: two requests for the same game can save at once
+    tmp = path.with_suffix(f".{os.getpid()}.{threading.get_ident()}.tmp")
+    tmp.write_text(json.dumps({"version": version, "review": review}, default=str))
+    tmp.replace(path)
 
 
 def summarize(reviews: list[dict[str, Any]]) -> dict[str, Any]:

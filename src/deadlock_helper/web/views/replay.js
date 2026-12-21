@@ -89,10 +89,10 @@ export async function renderReplay(view, matchId, params = new URLSearchParams()
   });
   const transport = h("div", { class: "transport" }, playBtn, clockEl, scrub, speedGroup);
   // map layers: camps (dimmed after someone farms them), mid-boss, power-ups, urn and rifts
-  const LAYERS = [["camps", "Camps"], ["midboss", "Mid-boss"], ["powerups", "Power-ups"], ["urn", "Urn & rifts"]];
+  const LAYERS = [["structures", "Lanes & structures"], ["camps", "Camps"], ["midboss", "Mid-boss"], ["powerups", "Power-ups"], ["urn", "Urn & rifts"]];
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem("replay-layers") ?? "{}"); } catch { /* private mode */ }
-  state.layers = { camps: true, midboss: true, powerups: true, urn: false, ...saved };
+  state.layers = { structures: true, camps: true, midboss: true, powerups: true, urn: false, ...saved };
   const layerBar = h("div", { class: "layer-bar", role: "group", "aria-label": "Map layers" },
     h("span", { class: "small muted" }, "Show"),
     LAYERS.map(([key, label]) => {
@@ -104,7 +104,7 @@ export async function renderReplay(view, matchId, params = new URLSearchParams()
       } }, label);
       return b;
     }),
-    h("span", { class: "small muted", "data-tip": "Camps appear at their first spawn (2:00 weak, 5:00 medium, 8:00 strong and Sinner's vaults). A ring in a team's colour: that team is fighting the camp. Dimmed: farmed in the last 90 s. Power-ups: shown from 5:00 and hidden once a hero steps on them (inferred from positions; respawn assumed at the next 5-minute mark). Urn carriers aren't recorded, so urn spawns, pads and rifts are locations only." }, "ⓘ"));
+    h("span", { class: "small muted", "data-tip": "Camps appear at their first spawn (2:00 weak, 5:00 medium, 8:00 strong and Sinner's vaults). A ring in a team's colour: that team is fighting the camp. Dimmed: farmed in the last 90 s. Power-ups: shown from 5:00 and hidden once a hero steps on them (inferred from positions; respawn assumed at the next 5-minute mark). Urn carriers aren't recorded, so urn spawns, pads and rifts are locations only. Lanes: the yellow, blue and green lanes, drawn along their ziplines. Structures: Guardians, Walkers, Base Guardians, Shrines and the two Patrons (Hidden King for Amber, Archmother for Sapphire), ringed in their team's colour and crossed out once destroyed. Their positions were measured from 400 games, so they can be a little off." }, "ⓘ"));
   const keys = h("p", { class: "keys" }, "Space plays or pauses. Arrow keys step 5 seconds, with Shift 30. Click a player to follow them.");
 
   // players panel: compact rows; the selected player gets a detail card with their inventory
@@ -125,7 +125,7 @@ export async function renderReplay(view, matchId, params = new URLSearchParams()
         onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); select(p.player_slot); } },
       },
         heroIcon(meta, p.hero_id, { team }),
-        h("div", { class: "name" }, r.zdot, heroName(meta, p.hero_id)),
+        h("div", { class: "name" }, r.zdot, heroName(meta, p.hero_id), (p.name ?? p.lb_name) ? h("small", { class: "pname" }, p.name ?? p.lb_name) : null),
         r.souls, r.inv);
       rows[p.player_slot] = r;
       block.append(r.el);
@@ -206,6 +206,13 @@ export async function renderReplay(view, matchId, params = new URLSearchParams()
   const campIcons = Object.fromEntries(await Promise.all([...new Set(mo.camps.map((c) => c.icon).filter(Boolean))]
     .map(async (u) => [u, await loadImage(u)])));
   const bossImg = await loadImage("/assets/ui/npcs__tier_3_boss.png");
+  const [guardImg, walkerImg, shrineImg, ...patronImgs] = await Promise.all(
+    ["/assets/ui/npcs__tier_1_boss.png", "/assets/ui/npcs__tier_2_boss.png", "/assets/ui/npcs__patron.png", ...TEAM_PORTRAITS].map(loadImage));
+  const structImg = { guardian: () => guardImg, base_guardian: () => guardImg, walker: () => walkerImg, shrine: () => shrineImg, patron: (team) => patronImgs[team] };
+  const STRUCT_SIZE = { guardian: 18, base_guardian: 18, walker: 22, shrine: 16, patron: 30 };
+  // when each structure fell: data.objectives rows are [t, owner team, kind, lane, objective id]
+  const structures = (mo.structures ?? []).map((st) => ({ ...st,
+    destroyed: (data.objectives ?? []).find(([, owner, , , id]) => owner === st.team && id === st.id)?.[0] ?? null }));
   // per camp: farming stretches [start, end, team]
   const farmed = mo.camps.map(() => []);
   for (const [ci, a, b, team] of data.camp_farming ?? []) farmed[ci]?.push([a, b, team]);
@@ -226,6 +233,7 @@ export async function renderReplay(view, matchId, params = new URLSearchParams()
   const ctx = canvas.getContext("2d");
   let size = 0;
   let mapLayer = null;
+  let laneLayer = null;
   const toPx = (x, y) => [((x + R) / (2 * R)) * size, ((R - y) / (2 * R)) * size];
 
   function resize() {
@@ -241,6 +249,22 @@ export async function renderReplay(view, matchId, params = new URLSearchParams()
       mctx.globalCompositeOperation = "source-in"; // the minimap is a black silhouette: tint the streets
       mctx.fillStyle = colors.street;
       mctx.fillRect(0, 0, size, size);
+    }
+    // lanes: a thin line along each lane's zipline in the lane's colour, as the game's own minimap does
+    laneLayer = null;
+    if (mo.lanes?.length) {
+      laneLayer = document.createElement("canvas");
+      laneLayer.width = laneLayer.height = size;
+      const x = laneLayer.getContext("2d");
+      x.lineJoin = x.lineCap = "round";
+      x.lineWidth = 2 * dpr;
+      x.globalAlpha = 0.75;
+      for (const lane of mo.lanes) {
+        x.beginPath();
+        lane.points.forEach(([px, py], i) => { const [a, b] = toPx(px, py); if (i) x.lineTo(a, b); else x.moveTo(a, b); });
+        x.strokeStyle = lane.color;
+        x.stroke();
+      }
     }
     drawTimeline();
     draw();
@@ -267,6 +291,29 @@ export async function renderReplay(view, matchId, params = new URLSearchParams()
       if (fill) { ctx.fillStyle = fill; ctx.fill(); }
       ctx.strokeStyle = stroke; ctx.lineWidth = 1.5 * dpr; ctx.stroke();
     };
+    if (L.structures) {
+      if (laneLayer) ctx.drawImage(laneLayer, 0, 0);
+      for (const st of structures) {
+        const [px, py] = toPx(st.xy[0], st.xy[1]);
+        const s = STRUCT_SIZE[st.kind] * dpr;
+        const down = st.destroyed != null && t >= st.destroyed;
+        ctx.save();
+        ctx.globalAlpha = down ? 0.35 : 1;
+        ctx.beginPath(); ctx.arc(px, py, s / 2, 0, 2 * Math.PI); ctx.fillStyle = "#000000c0"; ctx.fill();
+        ctx.clip();
+        const img = structImg[st.kind](st.team);
+        if (img) ctx.drawImage(img, px - s / 2, py - s / 2, s, s);
+        ctx.restore();
+        ctx.globalAlpha = down ? 0.5 : 1;
+        mark(st.xy[0], st.xy[1], s / 2, colors.team[st.team]);
+        if (down) {  // crossed out in the colour of the team that took it
+          const r = s * 0.36;
+          ctx.beginPath(); ctx.moveTo(px - r, py - r); ctx.lineTo(px + r, py + r); ctx.moveTo(px + r, py - r); ctx.lineTo(px - r, py + r);
+          ctx.strokeStyle = colors.team[1 - st.team]; ctx.lineWidth = 2 * dpr; ctx.stroke();
+        }
+        ctx.globalAlpha = 1;
+      }
+    }
     if (L.camps) {
       const s = 17 * dpr;
       mo.camps.forEach((c, i) => {

@@ -5,8 +5,9 @@ import { economyWindow } from "./economy.js";
 import { renderHeatmap } from "./heatmap.js";
 import { renderLadder } from "./ladder.js";
 import { gradeBadge } from "./grades.js";
-import { DEFAULT_WINDOW, WINDOWS, deathsBlock, heroPool, matchups, personalBests, recordCard, sessionsBlock, skillProfile, skippedItems, steadiness, winLoss, windowBar, windowLabel, winningNumbers, worthKnowing } from "./overview.js";
+import { DEFAULT_WINDOW, WINDOWS, deathsBlock, heroPool, matchups, personalBests, recordCard, sessionsBlock, skillProfile, rankJourney, skippedItems, steadiness, studyBlock, winLoss, windowBar, windowLabel, winningNumbers, worthKnowing } from "./overview.js";
 import { renderProgress } from "./progress.js";
+import { falloffCard } from "./shooting.js";
 
 const HOME_TABS = [["overview", "Overview"], ["rank", "By rank"], ["map", "Map"], ["progress", "Progress"], ["badges", "Badges"], ["games", "Games"]];
 
@@ -65,11 +66,15 @@ export async function renderMe(view, accountId, params) {
       h("a", { class: "chip", href: tab === "overview" ? overviewHref(hid) : `${base}?hero=${hid}&tab=${tab}`, "aria-current": Number(hid) === heroFilter ? "true" : null },
         heroName(meta, Number(hid)), h("span", { class: "n" }, n))));
 
+  // someone else's page: their Steam name once it arrives ("Player <id>" until then, or if it can't be found)
+  const title = h("h1", {}, own ? (heroFilter ? `Your ${heroName(meta, heroFilter)}` : "Your games") : `Player ${account}`);
+  if (!own) api(`/api/players/${account}/profile`).then((p) => { if (p.name) title.textContent = heroFilter ? `${p.name}: ${heroName(meta, heroFilter)}` : p.name; }).catch(() => {});
   const banner = h("header", { class: "banner", style: heroVars(meta, mainHero) },
     h("div", { style: { maxWidth: "1280px", margin: "0 auto" } },
-      h("h1", {}, own ? (heroFilter ? `Your ${heroName(meta, heroFilter)}` : "Your games") : `Player ${account}`),
+      title,
       h("p", { class: "lede", style: { marginTop: "0.9rem" } },
-        "Your recent games next to leaderboard players on the same hero, and what keeps coming back."),
+        own ? "Your recent games next to leaderboard players on the same hero, and what keeps coming back."
+          : "Their recent games next to leaderboard players on the same hero, and what keeps coming back."),
       h("div", { class: "filters", style: { marginTop: "1.2rem" } }, chips),
       !own && me.account_id != null ? friendActions(account, me.account_id) : null,
       h("div", { style: { marginTop: "0.7rem" } }, switcher)));
@@ -135,18 +140,43 @@ export async function renderMe(view, accountId, params) {
   // sections arrive in any order; the single analysis pill (ui.js track) lists the ones still coming
   const recordSlot = h("div", {});
   const focusSlot = h("div", {});
+  const studySlot = h("div", {});
+  const rankSlot = h("div", {});
   const profileSlot = h("div", {});
-  const statsSlot = h("div", {});
-  const patternsSlot = h("div", {});
+  const falloffSlot = h("div", {});
+  const sessionStatsSlot = h("div", {});
+  const poolSlot = h("div", {});
+  const habitsSlot = h("div", {});
+  const heroesSlot = h("div", {});
+  const sessionsSlot = h("div", {});
+  const patternsError = h("div", {});
   const bestsSlot = h("div", {});
   const planSlot = h("div", {});
-  view.replaceChildren(banner, tabBar, h("div", { class: "ov-page" }, barSlot, recordSlot, focusSlot, profileSlot, statsSlot, patternsSlot, bestsSlot, planSlot));
+  // The first screen answers three questions: how am I doing (record), what do I work on (focus),
+  // what do I study (losses worth a replay). The rest follows in four parts, all shown, with a sticky
+  // row of links to jump between them.
+  const groups = [
+    ["habits", "Habits", "What keeps coming back in your games, how you die, how steady you are, your bests", [profileSlot, habitsSlot, bestsSlot]],
+    ["heroes", "Heroes and lanes", "Your heroes, lane matchups and the items you skip", [poolSlot, heroesSlot, planSlot]],
+    ["shooting", "Shooting", "Where your bullets land against your gun's fall-off", [falloffSlot]],
+    ["sessions", "Sessions", "When you win and lose: situations, sessions and streaks", [sessionStatsSlot, sessionsSlot]],
+  ];
+  const groupEls = groups.map(([key, title, hint, slots]) => h("section", { class: "ov-part", id: `ov-${key}` },
+    h("header", { class: "ov-part-head" }, h("h2", {}, title), h("p", {}, hint)),
+    h("div", { class: "ov-part-body" }, ...slots)));
+  const jump = h("nav", { class: "ov-jump", "aria-label": "Overview sections" }, groups.map(([key, title], i) =>
+    h("a", { href: `#ov-${key}`, onclick: (e) => { e.preventDefault(); groupEls[i].scrollIntoView({ behavior: "smooth", block: "start" }); } }, title)));
+  view.replaceChildren(banner, tabBar, h("div", { class: "ov-page" }, barSlot, recordSlot, rankSlot, focusSlot, studySlot, patternsError, jump, ...groupEls));
   // the match-history parts render first; the hero table gains the per-hero profile once the reviews are in
   let ov = null, heroProfiles = null, gradeInfo = null, recordTitle = "";
   // letters on the game marks: every game's last known grade, the fresh ones from the reviews on top
   const renderRecord = () => ov && recordSlot.replaceChildren(recordCard(meta, ov, { account, heroFilter, title: recordTitle,
     grades: { ...(ov.grades ?? {}), ...(gradeInfo?.grades ?? {}) } }));
-  const renderStats = () => ov && statsSlot.replaceChildren(...[worthKnowing(ov), sessionsBlock(ov), heroPool(meta, ov, (hid) => overviewHref(hid), heroProfiles)].filter(Boolean));
+  const renderStats = () => {
+    if (!ov) return;
+    sessionStatsSlot.replaceChildren(...[worthKnowing(ov), sessionsBlock(ov)].filter(Boolean));
+    poolSlot.replaceChildren(...[heroPool(meta, ov, (hid) => overviewHref(hid), heroProfiles)].filter(Boolean));
+  };
 
   const oq = new URLSearchParams({ window: win });
   if (heroFilter) oq.set("hero_id", heroFilter);
@@ -157,6 +187,7 @@ export async function renderMe(view, accountId, params) {
       ov = o;
       recordTitle = title;
       renderRecord();
+      rankSlot.replaceChildren(...[rankJourney(meta, o.rank, account)].filter(Boolean));
       // games in the window that were never graded (older than the reviewed ones): grade them in the background
       const ungraded = o.games.filter((g) => !(o.grades ?? {})[String(g.match_id)]).length;
       if (ungraded && o.games.length <= 100) {
@@ -171,17 +202,26 @@ export async function renderMe(view, accountId, params) {
 
   const q = new URLSearchParams({ limit: "40", window: win });
   if (heroFilter) q.set("hero_id", heroFilter);
+  // hits by fall-off zone: from games already built, so after the patterns (which download them)
+  const loadFalloff = () => api(`/api/players/${account}/falloff?${oq}`)
+    .then((f) => falloffSlot.replaceChildren(...[falloffCard(f, meta, heroFilter)].filter(Boolean)))
+    .catch((err) => console.error("fall-off section:", err));
+  loadFalloff();
   track(api(`/api/players/${account}/patterns?${q}`), "patterns, deaths, souls and lanes: your recent games are downloaded and reviewed first")
     .then((p) => {
-      const { focus, profile, rest, plan } = patternsView(p, account, q, meta);
+      const { focus, profile, habits, heroes, sessions, plan } = patternsView(p, account, q, meta);
       focusSlot.replaceChildren(...(focus ? [focus] : []));
+      studySlot.replaceChildren(...[studyBlock(meta, p.study, account)].filter(Boolean));
       profileSlot.replaceChildren(...[profile, winningNumbers(p)].filter(Boolean));
-      patternsSlot.replaceChildren(...rest);
+      habitsSlot.replaceChildren(...habits);
+      heroesSlot.replaceChildren(...heroes);
+      sessionsSlot.replaceChildren(...sessions);
       planSlot.replaceChildren(...(plan ? [plan] : []));
       if (p.hero_profiles) { heroProfiles = p.hero_profiles; renderStats(); }
       if (p.grades && Object.keys(p.grades).length) { gradeInfo = { grades: p.grades, typical: p.grade_typical }; renderRecord(); }
+      loadFalloff();
     })
-    .catch((err) => patternsSlot.replaceChildren(h("p", { class: "error" }, `Couldn't read your games: ${err.message}`)));
+    .catch((err) => patternsError.replaceChildren(h("p", { class: "error" }, `Couldn't read your games: ${err.message}`)));
   return null;
 }
 
@@ -226,7 +266,7 @@ function trendText(t) {
 }
 
 function patternsView(p, account, q, meta) {
-  if (!p.games) return { focus: null, profile: null, plan: null, rest: [h("p", { class: "muted" }, "No games to compare yet.")] };
+  if (!p.games) return { focus: null, profile: null, plan: null, habits: [h("p", { class: "muted" }, "No games to compare yet.")], heroes: [], sessions: [] };
   const lobby = Object.fromEntries((p.lobby ?? []).map((l) => [l.key, l]));
   const heading = h("h2", {},
     p.enough ? `What keeps happening in your last ${p.games} games` : "Play a few more games for patterns to show");
@@ -276,10 +316,11 @@ function patternsView(p, account, q, meta) {
     focus,
     profile: skillProfile(p),
     plan,
-    rest: [deathsBlock(p, meta), steadiness(p),
-      h("section", { class: "section ov-section" }, heading, partial, h("div", { class: "cards" }, issues, strengths),
-        econ ? h("div", { style: { marginTop: "2.2rem" } }, econ) : null),
-      matchups(meta, p), winLoss(p), skippedItems(meta, p)].filter(Boolean),
+    // the folded groups below the first screen (see the overview layout in renderMe)
+    habits: [h("section", { class: "section ov-section" }, heading, partial, h("div", { class: "cards" }, issues, strengths),
+      econ ? h("div", { style: { marginTop: "2.2rem" } }, econ) : null), deathsBlock(p, meta), steadiness(p)].filter(Boolean),
+    heroes: [matchups(meta, p), skippedItems(meta, p)].filter(Boolean),
+    sessions: [winLoss(p)].filter(Boolean),
   };
 }
 
@@ -307,6 +348,8 @@ const TIPS = {
   kill_participation: "Fights happen near objectives. Rotate to them so you share the kill souls.",
   hero_hits_per_min: "Keep your gun on heroes: poke whenever an enemy steps up to last-hit, and shoot in fights instead of only using abilities.",
   other_hits_per_min: "Use your gun to farm: last-hit troopers, clear a camp between waves and shoot Guardians when your wave is on them.",
+  hero_accuracy: "Shoot when the shot can land: get into your gun's full-damage range before firing, and stop at heroes behind cover.",
+  bullet_close_share: "Close in before you shoot: past your gun's fall-off start (20 m for most heroes) every bullet loses damage. The Shooting tab of a game review shows your gun's curve.",
   misses_per_min: "Shoot when the shot can land: get into your gun's range before firing and stop shooting at heroes behind cover.",
 };
 const LOWER_IS_BETTER = /death|dead|lost|first_3200|first_6400|unspent|misses/;

@@ -5,7 +5,7 @@
 // Colour: wins and losses use a validated pair (dataviz validator, dark surface #1f1e1c: all
 // checks pass, deutan ΔE 10.2) - teal for won, terracotta for lost, grey for "about the same".
 // Numbers and labels stay in text colours; only marks (bars, squares, dots) carry the colour.
-import { TEAM_NAMES, clock, fmtValue, h, heroIcon, heroName, heroVars, pct } from "../ui.js";
+import { TEAM_NAMES, clock, cssVar, fmtValue, h, heroIcon, heroName, heroVars, loadPlot, pct, plotStyle } from "../ui.js";
 import { GRADE_HELP, gradeBadge, letterFor } from "./grades.js";
 
 export const WINDOWS = ["20", "50", "patch", "all"];
@@ -537,4 +537,108 @@ export function personalBests(meta, o, account) {
       h("b", {}, val(b)),
       h("span", { class: "meta" }, h("i", { class: `key${b.won ? " won" : ""}`, "aria-hidden": "true" }),
         `${heroName(meta, b.hero_id)}, ${b.kda}, ${shortDate(b.start_time)}`)))));
+}
+
+// Which losses to open first (story.py study_queue): the ones where your own play mattered most, and the
+// ones that weren't on you (1st or 2nd on your team by grade), which a replay won't teach you much from.
+export function studyBlock(meta, s, account) {
+  if (!s?.study?.length) return null;
+  const skip = s.not_on_you ?? [];
+  const date = (t) => new Date(String(t).replace(" ", "T")).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  return h("section", { class: "section ov-section st-study" },
+    h("h2", {}, "Losses worth a replay"),
+    h("p", { class: "lede" }, `Of your ${s.losses} reviewed losses here, these are the ones where your own play mattered most: low on your team, a lost lane, a clear mistake. `,
+      skip.length ? h("b", {}, `${skip.length} you can skip: you were 1st or 2nd on your team.`) : null),
+    h("ol", { class: "st-list" }, s.study.map((x) => h("li", {},
+      h("a", { class: "st-row", href: `#/review/${x.match_id}/${account}`, style: heroVars(meta, x.hero_id) },
+        heroIcon(meta, x.hero_id),
+        x.letter ? gradeBadge(x.letter, { size: "md" }) : h("span"),
+        h("span", { class: "st-what" },
+          h("b", {}, x.verdict ?? `${heroName(meta, x.hero_id)}, ${x.why}`),
+          h("small", {}, `${heroName(meta, x.hero_id)} · ${date(x.start_time)} · ${x.why}`),
+          x.finding ? h("small", { class: "st-look" }, `Look for: ${x.finding.title.charAt(0).toLowerCase()}${x.finding.title.slice(1)} (${x.finding.area.toLowerCase()})`) : null),
+        h("span", { class: "chip" }, "Review"))))),
+    skip.length ? h("p", { class: "small muted", style: { marginTop: "0.8rem" } }, "Not on you: ",
+      skip.map((x, i) => [i ? ", " : "", h("a", { href: `#/review/${x.match_id}/${account}` }, `${heroName(meta, x.hero_id)} ${date(x.start_time)} (${x.letter}, ${["", "1st", "2nd"][x.team_place]} on your team)`)])) : null,
+    s.more ? h("p", { class: "small muted" }, `${s.more} more losses rank lower; every game is in the Games tab.`) : null);
+}
+
+// Rank journey (overview.py rank_journey): only for accounts with ranked games in the window. A header
+// with the rank you're at now (its emblem) and where the window started, the net change in points with
+// the record and the average per win and per loss, then one bar per ranked game with its points written
+// on it, the hero under it, and a marker wherever the rank shown changed.
+export function rankJourney(meta, r, account) {
+  if (!r?.games?.length) return null;
+  const rankOf = (badge) => {
+    if (!badge) return null;
+    const tier = Math.floor(badge / 10), sub = badge % 10;
+    const t = (meta.ranks ?? []).find((x) => x.tier === tier);
+    return { name: `${t?.name ?? `Tier ${tier}`} ${sub}`, image: t?.subranks?.[sub - 1] ?? t?.image, value: tier * 6 + sub };
+  };
+  const signed = (v) => `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(Math.round(v)).toLocaleString()}`;
+  const date = (t) => new Date(t * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  const now = rankOf(r.badge_end), start = rankOf(r.badge_start);
+  const moved = now && start ? Math.sign(now.value - start.value) : 0;
+  const tile = (label, value, cls = "") => h("div", { class: `rj-tile ${cls}` }, h("small", {}, label), h("b", {}, value));
+  const notes = [
+    r.calibration ? `${r.calibration} calibration game${r.calibration === 1 ? "" : "s"}` : null,
+    r.shield ? `demotion shield used ${r.shield} time${r.shield === 1 ? "" : "s"}` : null,
+    r.left ? `${r.left} game${r.left === 1 ? "" : "s"} you left` : null,
+  ].filter(Boolean);
+  const head = h("div", { class: "rj-head" },
+    now ? h("div", { class: "rj-now" },
+      now.image ? h("img", { src: now.image, alt: "" }) : null,
+      h("div", {}, h("small", {}, "Rank now"), h("b", {}, now.name),
+        h("span", { class: `rj-from${moved > 0 ? " up" : moved < 0 ? " down" : ""}` },
+          !start || moved === 0 ? `Same as ${r.games.length} ranked games ago` : `${moved > 0 ? "Up" : "Down"} from ${start.name} (${date(r.games[0].start_time)})`))) : null,
+    h("div", { class: "rj-tiles" },
+      tile("Rank points", signed(r.net), r.net > 0 ? "up" : r.net < 0 ? "down" : ""),
+      tile("Record", `${r.wins}–${r.losses}`),
+      r.per_win != null ? tile("Per win", signed(r.per_win), "up") : null,
+      r.per_loss != null ? tile("Per loss", signed(r.per_loss), "down") : null));
+  const chart = h("div", { class: "rj-chart" });
+  loadPlot().then((Plot) => {
+    const rows = r.games.map((g, i) => ({ ...g, i, rank: rankOf(g.badge), prev: rankOf(r.games[i - 1]?.badge) }));
+    const max = Math.max(...rows.map((g) => Math.abs(g.delta)), 100);
+    const lim = Math.ceil((max * 1.3) / 100) * 100;
+    const changes = rows.filter((g) => g.i > 0 && g.rank && g.prev && g.rank.value !== g.prev.value);
+    const win = cssVar("--good"), loss = cssVar("--stamp");
+    const width = Math.max(320, chart.clientWidth || 700);
+    const n = rows.length, half = 0.36;  // bars are 0.72 of a slot wide
+    const plot = Plot.plot({
+      width, height: 260, marginLeft: 56, marginRight: 12, marginBottom: 40, marginTop: changes.length ? 28 : 14, style: plotStyle(),
+      x: { domain: [-0.6, n - 0.4], axis: null },
+      y: { domain: [-lim, lim], label: "Rank points", tickFormat: (v) => signed(v), ticks: 5, grid: true },
+      marks: [
+        Plot.ruleY([0], { stroke: cssVar("--bone-3") }),
+        Plot.rectY(rows, { x1: (g) => g.i - half, x2: (g) => g.i + half, y1: 0, y2: "delta", fill: (g) => (g.won ? win : loss), rx: 2 }),
+        // dy has to be a constant in Plot: labels above the gains, below the losses
+        ...[[(g) => g.delta >= 0, -9], [(g) => g.delta < 0, 10]].map(([keep, dy]) =>
+          Plot.text(rows.filter(keep), { x: "i", y: "delta", text: (g) => signed(g.delta), dy, fill: cssVar("--bone"), fontSize: 12, fontWeight: 600 })),
+        ...[[(g) => g.delta >= 0, 10], [(g) => g.delta < 0, -10]].map(([keep, dy]) =>
+          Plot.text(rows.filter((g) => keep(g) && (g.calibration || g.shield || g.left)), { x: "i", y: 0, dy, fill: cssVar("--bone-2"), fontSize: 10,
+            text: (g) => [g.calibration ? "C" : "", g.shield ? "D" : "", g.left ? "Y" : ""].join("") })),
+        Plot.image(rows.filter((g) => meta.heroes[g.hero_id]?.icon), { x: "i", y: -lim, dy: 22, width: Math.max(14, Math.min(26, (width - 68) / n - 8)),
+          src: (g) => meta.heroes[g.hero_id].icon }),
+        Plot.ruleX(changes, { x: (g) => g.i - 0.5, stroke: cssVar("--gold"), strokeDasharray: "3 3" }),
+        Plot.text(changes, { x: (g) => g.i - 0.5, y: lim, dy: -16, fill: (g) => (g.rank.value > g.prev.value ? win : loss), fontSize: 11, fontWeight: 600,
+          text: (g) => `${g.rank.value > g.prev.value ? "▲" : "▼"} ${g.rank.name}` }),
+        Plot.tip(rows, Plot.pointerX({ x: "i", y: "delta", title: (g) => `${date(g.start_time)}, ${heroName(meta, g.hero_id)}: ${g.won ? "won" : "lost"}, ${signed(g.delta)} points` +
+          `\nRunning total ${signed(g.points)}${g.rank ? `\nRank shown: ${g.rank.name}` : ""}` }))],
+    });
+    plot.setAttribute("aria-label", "Rank points won or lost in each ranked game, oldest first");
+    // a click on a bar opens that game's review
+    plot.querySelectorAll("[aria-label='rect'] rect").forEach((rect, k) => {
+      rect.style.cursor = "pointer";
+      rect.addEventListener("click", () => { location.hash = `#/review/${rows[k].match_id}/${account}`; });
+    });
+    chart.replaceChildren(plot);
+  });
+  return h("section", { class: "section ov-section rj" },
+    h("h2", {}, "Rank journey"),
+    head, chart,
+    h("p", { class: "small muted" }, `Your last ${r.games.length} ranked games, oldest on the left: rank points won (green) or lost (red) in each, and the hero you played. `,
+      "A dashed line marks where the rank shown in your games changed. ",
+      notes.length ? `${notes.join(", ").replace(/^./, (c) => c.toUpperCase())}: C calibration, D demotion shield, Y you left. ` : "",
+      "Click a bar for that game's review."));
 }

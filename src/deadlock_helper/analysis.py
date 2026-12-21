@@ -100,7 +100,8 @@ class Dataset:
             return ()
         # tables backfilled later (build.BACKFILL) change the data without new match parts
         extra = tuple(f"{t}:{len(list(self.paths.table_dir(t).glob('part-*.parquet')))}"
-                      for t in ("sources", "activity_minutes", "player_extra", "hero_stacks") if self.paths.table_dir(t).exists())
+                      for t in ("sources", "activity_minutes", "player_extra", "hero_stacks", "bullet_range")
+                      if self.paths.table_dir(t).exists())
         return tuple(sorted(p.name for p in d.glob("part-*.parquet"))) + extra
 
     def refresh(self) -> None:
@@ -718,6 +719,40 @@ class Dataset:
         }
 
     # ------------------------------------------------------------------ ability usage
+    def hero_shooting(self, hero_id: int) -> dict[str, Any]:
+        """Hero page "Shooting": distance mix, accuracy on heroes and range items for top players, all
+        benchmark players and each rank tier with games on this hero (bullets.group_summary)."""
+        from .bullets import group_summary
+
+        self.refresh()
+        key = ("shooting", hero_id)
+        if key in self._summaries:
+            return self._summaries[key]
+        range_items = getattr(self.assets, "range_items", None) or {}
+        purchases = self.range_purchases(list(range_items))
+        groups = []
+        for gkey, label, frame in (("top", "Top players", self.hero_features(hero_id, True)),
+                                   ("all", "All benchmark players", self.hero_features(hero_id))):
+            s = group_summary(frame, purchases, range_items) if not frame.is_empty() else None
+            if s:
+                groups.append({"key": gkey, "label": label, **s})
+        for t in sorted(self.tiers_with_data(), reverse=True):
+            frame, scope = self.tier_reference(hero_id, t)
+            if frame.is_empty() or scope != "on this hero":
+                continue
+            s = group_summary(frame, purchases, range_items)
+            if s:
+                groups.append({"key": f"tier{t}", "tier": t, **s})
+        self._summaries[key] = {"groups": groups}
+        return self._summaries[key]
+
+    def range_purchases(self, item_ids: list[int]) -> pl.DataFrame:
+        """(match_id, player_slot, item_id, bought_at_s) of the given items in every built match."""
+        if not item_ids or not self.paths.table_dir("items").exists():
+            return pl.DataFrame()
+        return (scan(self.paths, "items").filter((pl.col("item_type") == "upgrade") & pl.col("item_id").is_in(item_ids))
+                .group_by("match_id", "player_slot", "item_id").agg(bought_at_s=pl.col("bought_at_s").min()).collect())
+
     def hero_ability_usage(self, hero_id: int) -> dict[str, Any] | None:
         """How this hero's players level abilities: unlock orders, first upgrade, first maxed, share of points by 15:00."""
         f = self.features.filter(pl.col("hero_id") == hero_id) if not self.features.is_empty() else self.features
@@ -869,10 +904,10 @@ class Dataset:
         return self._summaries["grades"]
 
     def _with_stacks(self, frame: pl.DataFrame) -> pl.DataFrame:
-        """Join the per-player tables built after player_features (player_extra, hero_stacks) onto rows of
-        it, so every benchmark group (top players, your level, a rank tier) has the same measures."""
+        """Join the per-player tables built after player_features (player_extra, hero_stacks, bullet_range)
+        onto rows of it, so every benchmark group (top players, your level, a rank tier) has the same measures."""
         keys = ["match_id", "player_slot"]
-        for table, cols in (("player_extra", None), ("hero_stacks", ["ability_stacks"])):
+        for table, cols in (("player_extra", None), ("hero_stacks", ["ability_stacks"]), ("bullet_range", None)):
             d = self.paths.table_dir(table)
             if frame.is_empty() or not d.exists() or not any(d.glob("*.parquet")):
                 continue

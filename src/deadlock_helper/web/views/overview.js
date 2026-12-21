@@ -500,7 +500,7 @@ export function sessionsBlock(o) {
 }
 
 // ------------------------------------------------------------------ how steady your games are
-const STEADY = [["souls_per_min", "Souls per minute"], ["nw_10", "Souls at 10:00"], ["hero_damage_per_min", "Hero damage per minute"], ["last_hit_rate_10", "Last hits by 10:00"]];
+const STEADY = [["souls_per_min", "Souls per minute"], ["nw_10", "Souls at 10:00"], ["hero_damage_per_min", "Hero damage per minute"], ["last_hits_10", "Last hits by 10:00"]];
 
 export function steadiness(p) {
   const by = Object.fromEntries((p.metrics ?? []).map((m) => [m.key, m]));

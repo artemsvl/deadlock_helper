@@ -18,10 +18,10 @@ from typing import Any
 
 import polars as pl
 
-FORMAT = 1
+FORMAT = 2
 TOP_LEVELS = (0.90, 0.97, 0.99)  # "top" badges: top 10% / 3% / 1% of the hero's benchmark games
 MIN_HERO_GAMES = 200  # fewer than this and the hero uses thresholds over all heroes
-FEATURE_COLS = ("lane_nw_diff_10", "last_hit_rate_10", "jungle_souls_10", "souls_per_min", "deaths_0_10", "deaths_10_20",
+FEATURE_COLS = ("lane_nw_diff_10", "last_hits_10", "jungle_souls_10", "souls_per_min", "deaths_0_10", "deaths_10_20",
                 "team_fights", "teamfight_first_deaths", "hero_damage_per_min", "kill_participation", "enemy_half_10_20")
 EXTRA_COLS = ("unspent_per_min", "parry_success", "tf_won_converted", "tf_missed", "tf_late_joins",
               "objectives_lost_while_dead", "tf_missed_farming")
@@ -52,7 +52,7 @@ lost = lambda: ~pl.col("won")
 BADGES: tuple[Badge, ...] = (
     # lane
     Badge("lane_bully", "Lane Bully", "lane", "Ahead of your lane opponents at 10:00 by {levels} souls.", "min", "lane_nw_diff_10", (1800, 2900, 3750), "souls"),
-    Badge("surgeon", "Surgeon", "lane", "Last-hit {levels} of your lane troopers by 10:00.", "min", "last_hit_rate_10", (0.92, 0.96, 1.0), "pct"),
+    Badge("surgeon", "Surgeon", "lane", "Last hits by 10:00 in the top {levels} of games on your hero.", "top", "last_hits_10"),
     Badge("not_today", "Not Today", "lane", "{levels} denies.", "min", "denies", (6, 9, 13)),
     Badge("clean_lane", "Clean Lane", "lane", "No deaths before 10:00 and ahead of your lane opponents.", "flag",
           when=lambda: (pl.col("deaths_0_10") == 0) & (pl.col("lane_nw_diff_10") > 0)),

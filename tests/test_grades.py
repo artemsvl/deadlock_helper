@@ -21,7 +21,7 @@ def synthetic(n_matches=60, seed=0, boost=None):
             rows.append({
                 "match_id": m, "player_slot": slot, "hero_id": hero, "team": team, "won": team == m % 2,
                 "duration_s": 1800, "deaths": max(0, round(8 / good)), "time_dead_s": int(200 / good),
-                "nw_10": 5000 * good * (2 if hero == 1 else 1), "lane_nw_diff_10": 500 * (good - 1), "last_hit_rate_10": 0.5 * good,
+                "nw_10": 5000 * good * (2 if hero == 1 else 1), "lane_nw_diff_10": 500 * (good - 1), "last_hits_10": 20 * good,
                 "denies_10": 3 * good, "deaths_0_10": max(0, round(2 / good)), "souls_per_min": 900 * good * (2 if hero == 1 else 1),
                 "nw_20": 15000 * good, "powerups_permanent": 8 * good, "hero_damage_per_min": 800 * good, "kill_participation": 0.5 * good,
                 "teamfight_presence": 0.7 * good, "hero_hits_per_min": 6 * good, "headshot_rate": 0.2 * good,
@@ -113,3 +113,13 @@ def test_low_rank_lobby_keeps_its_differences():
     assert s["m_souls_per_min"].max() < 0.05  # all at the bottom of the percentile scale
     z = s.filter(pl.col("hero_id") > 2).sort("player_slot")["z_farming"].to_numpy()
     assert np.std(z) > 0.1
+
+
+def test_last_hits_by_10_interpolates_between_snapshots():
+    from deadlock_helper.grades import last_hits_at
+
+    stats = pl.DataFrame({"match_id": [1, 1, 1, 1, 2], "player_slot": [1, 1, 1, 2, 1], "time_s": [360, 540, 720, 540, 480],
+                          "creep_kills": [10, 20, 32, 7, 9]})
+    out = {r["player_slot"] + 10 * r["match_id"]: r["last_hits_10"] for r in last_hits_at(stats.lazy(), 600).iter_rows(named=True)}
+    assert out[11] == 24.0  # 20 at 9:00, 32 at 12:00: a third of the way
+    assert 12 not in out and 21 not in out  # no snapshot after 10:00 (the game ended): no value

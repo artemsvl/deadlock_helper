@@ -785,7 +785,7 @@ class Dataset:
     # ------------------------------------------------------------------ best players per hero
     # (key, label, unit, higher-is-"more") for describing how a player plays relative to the hero's norm
     PLAYER_TRAITS = [
-        ("nw_10", "Souls at 10:00", "souls"), ("last_hit_rate_10", "Last-hit rate by 10:00", "pct"),
+        ("nw_10", "Souls at 10:00", "souls"), ("last_hits_10", "Last hits by 10:00", "count"),
         ("jungle_0_10", "Time in jungle, 0–10 min", "pct"), ("left_lane_s", "Leaves lane at", "time"),
         ("other_lane_10_20", "Time in other lanes, 10–20", "pct"), ("first_3200_s", "First 3.2k item", "time"),
         ("hero_damage_per_min", "Hero damage per minute", "number"), ("kill_participation", "Kill participation", "pct"),
@@ -1036,7 +1036,7 @@ class Dataset:
         won = vs.filter(pl.col("lane_nw_diff_10") > 0)
         lost = vs.filter(pl.col("lane_nw_diff_10") <= 0)
         if won.height >= 5 and lost.height >= 5:
-            cols = [c for c in ("last_hit_rate_10", "deaths_0_10", "jungle_0_10", "left_lane_s", "hero_damage_per_min") if c in vs.columns]
+            cols = [c for c in ("last_hits_10", "deaths_0_10", "jungle_0_10", "left_lane_s", "hero_damage_per_min") if c in vs.columns]
             out["won_lanes"] = {
                 "won": won.height, "lost": lost.height,
                 "compare": [{"key": c, "won": won[c].median(), "lost": lost[c].median()} for c in cols],

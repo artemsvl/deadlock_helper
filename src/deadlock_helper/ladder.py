@@ -41,11 +41,11 @@ MEASURES = {
 
 # Measured on this app's own ranked games (players' own rank), not the API: totals per game mislead across
 # ranks because higher-rank games are shorter (38.6 min at Initiate, 31 at Eternus) and those players leave
-# lane earlier for the jungle, so last hits per game fall with rank while last hits per minute and the share
-# of lane troopers last-hit by 10:00 rise. measure -> (label, unit, higher is better)
+# lane earlier for the jungle, so last hits per game fall with rank while last hits per minute and last hits
+# by 10:00 rise. measure -> (label, unit, higher is better)
 LOCAL_MEASURES = {
     "last_hits_per_min": ("Last hits per minute", "rate", True),
-    "last_hit_rate_10": ("Troopers last-hit by 10:00", "pct", True),
+    "last_hits_10": ("Troopers last-hit by 10:00", "count", True),
 }
 HIDDEN = {"last_hits"}  # still used by the hero pool, but not drawn on the ladder (see above)
 _local_cache: dict[tuple, dict[int, dict[str, Any]]] = {}
@@ -63,7 +63,7 @@ def local_tiers(paths: Paths, hero_id: int | None, min_games: int = 30) -> dict[
         if hero_id is not None:
             players = players.filter(pl.col("hero_id") == hero_id)
         d = (players.select("match_id", "player_slot", "rank", "last_hits")
-             .join(scan(paths, "player_features").select("match_id", "player_slot", "duration_s", "last_hit_rate_10"), on=["match_id", "player_slot"])
+             .join(scan(paths, "player_features").select("match_id", "player_slot", "duration_s", "last_hits_10"), on=["match_id", "player_slot"])
              .with_columns(tier=pl.col("rank") // 10, last_hits_per_min=pl.col("last_hits") / (pl.col("duration_s") / 60).clip(lower_bound=1))
              .collect())
         for (tier,), g in d.group_by("tier"):
@@ -145,7 +145,7 @@ def player_values(paths: Paths, account_id: int, hero_id: int | None) -> dict[st
         last_hits_per_min=pl.col("last_hits") / minutes,
     )
     if feats is not None:
-        d = d.join(feats.select("match_id", "player_slot", "last_hit_rate_10").unique(["match_id", "player_slot"]).collect(),
+        d = d.join(feats.select("match_id", "player_slot", "last_hits_10").unique(["match_id", "player_slot"]).collect(),
                    on=["match_id", "player_slot"], how="left")
     out: dict[str, Any] = {"games": d.height}
     for k in [*MEASURES, *LOCAL_MEASURES]:
@@ -317,7 +317,7 @@ def hero_pool(paths: Paths, account_id: int, target_tier: int, since: datetime |
 # lowest tier to the highest; the rest are listed as the same at every rank.
 SEPARATORS = [
     ("nw_10", "Souls at 10:00", "souls"),
-    ("last_hit_rate_10", "Troopers last-hit by 10:00", "pct"),
+    ("last_hits_10", "Troopers last-hit by 10:00", "count"),
     ("jungle_0_10", "Time in the jungle, first 10 min", "pct"),
     ("left_lane_min", "Leaves lane at minute", "minute"),
     ("first_3200_s", "First 3.2k item", "time"),

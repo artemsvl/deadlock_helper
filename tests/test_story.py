@@ -19,7 +19,7 @@ def _review(won=False, lh_pct=0.5, diff=0.0, fights=(), deaths=()):
     return {
         "match": {"match_id": 1, "won": won, "duration_s": 1800, "start_time": "2026-12-01 10:00:00"},
         "player": {"account_id": 5, "slot": 0, "team": 0},
-        "comparisons": [c("last_hit_rate_10", 0.3, lh_pct, peer_median=0.56), c("lane_nw_diff_10", diff, 0.5 if diff >= 0 else 0.1),
+        "comparisons": [c("last_hits_10", 12, lh_pct, peer_median=21), c("lane_nw_diff_10", diff, 0.5 if diff >= 0 else 0.1),
                         c("nw_10", 6000, 0.5), c("souls_per_min", 1000, 0.5), c("deaths_isolated", 3, 0.9, -1)],
         "lobby": {"lane_opponents": [{"hero": "Lash"}, {"hero": "Drifter"}], "metrics": []},
         "economy": {"you": {"missed": 25}},

@@ -37,7 +37,7 @@ METRICS = [
     Metric("nw_10", "Souls at 10:00", "Economy", +1, "souls", 1.5, "the outcome of laning and farming"),
     Metric("nw_20", "Souls at 20:00", "Economy", +1, "souls", 1.2),
     Metric("souls_per_min", "Souls per minute", "Economy", +1, "souls", 1.0),
-    Metric("last_hit_rate_10", "Last hits / troopers available by 10:00", "Laning", +1, "pct", 1.2,
+    Metric("last_hits_10", "Last hits by 10:00", "Laning", +1, "count", 1.2,
            "lane troopers are the main income all game"),
     Metric("lane_nw_diff_10", "Souls vs your lane opponents at 10:00", "Laning", +1, "souls", 1.3, "won or lost lane"),
     Metric("denies_10", "Denies by 10:00", "Laning", +1, "count", 0.4, "each deny takes the orb's souls from your lane opponent"),
@@ -299,7 +299,7 @@ def _fights(tables: dict[str, pl.DataFrame], slot: int, team: int, assets: Asset
 # (key, label, higher_is_better) ranked among the 12 players of the same match
 LOBBY_METRICS = [
     ("nw_10", "Souls at 10:00", True),
-    ("last_hit_rate_10", "Last-hit rate by 10:00", True),
+    ("last_hits_10", "Last hits by 10:00", True),
     ("souls_per_min", "Souls per minute", True),
     ("hero_damage_per_min", "Hero damage per minute", True),
     ("kill_participation", "Kill participation", True),
@@ -326,7 +326,7 @@ def _lobby(tables: dict[str, pl.DataFrame], slot: int, team: int, lane: str | No
                      "team_rank": int(team_better.sum()) + 1, "team_of": team_vals.height,
                      "lobby_median": float(vals[key].median())})
     opponents = [
-        {"hero": assets.hero_name(r["hero_id"]), "nw_10": r["nw_10"], "deaths": r["deaths"], "last_hit_rate_10": r["last_hit_rate_10"]}
+        {"hero": assets.hero_name(r["hero_id"]), "nw_10": r["nw_10"], "deaths": r["deaths"], "last_hits_10": r.get("last_hits_10")}
         for r in f.filter((pl.col("team") != team) & (pl.col("laning_lane") == lane)).iter_rows(named=True)
     ]
     return {"metrics": rows, "lane_opponents": opponents}

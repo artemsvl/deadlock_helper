@@ -46,7 +46,7 @@ import numpy as np
 import polars as pl
 
 LOBBY_WEIGHT = 0.6
-GRADE_VERSION = 3  # bump when the formula changes: cached references and stored grades from an older formula are dropped
+GRADE_VERSION = 4  # bump when the formula changes: cached references and stored grades from an older formula are dropped
 # influence halfway between equal and the weights that best predict the higher-ranked player within a game;
 # see the module docstring and docs/game-knowledge.md
 CATEGORY_WEIGHTS = {"laning": 0.14, "farming": 0.23, "fighting": 0.39, "survival": 0.09, "objectives": 0.15}
@@ -59,7 +59,7 @@ MIN_HERO_SCORES = 300  # benchmark games a hero needs for its own score distribu
 # category -> [(measure, +1 higher is better / -1 lower is better, label)]
 CATEGORIES: list[tuple[str, str, list[tuple[str, int, str]]]] = [
     ("laning", "Laning", [("nw_10", 1, "Souls at 10:00"), ("lane_nw_diff_10", 1, "Souls vs your lane opponents at 10:00"),
-                          ("last_hit_rate_10", 1, "Last hits by 10:00"), ("denies_10", 1, "Denies by 10:00"),
+                          ("last_hits_10", 1, "Last hits by 10:00"), ("denies_10", 1, "Denies by 10:00"),
                           ("deaths_0_10", -1, "Deaths before 10:00")]),
     ("farming", "Farming", [("souls_per_min", 1, "Souls per minute"), ("nw_20", 1, "Souls at 20:00"),
                             ("powerups_permanent", 1, "Permanent power-ups")]),
@@ -85,6 +85,23 @@ def final_stats(stats: pl.DataFrame | pl.LazyFrame) -> pl.DataFrame:
     have = [c for c in STAT_COLS if c in lf.collect_schema().names()]
     return (lf.select("match_id", "player_slot", "time_s", *have).sort("time_s")
             .group_by("match_id", "player_slot").last().drop("time_s").collect())
+
+
+def last_hits_at(stats: pl.LazyFrame, at_s: int) -> pl.DataFrame:
+    """Troopers last-hit by `at_s`, interpolated between the snapshots either side (the game records
+    them at 9:00 and 12:00, not at 10:00). A count, not a share of the troopers "available": that share
+    grows smaller the longer you stand next to troopers someone else kills, and barely tracks souls
+    (correlation with net worth at 9:00 0.10 against 0.41 for the count, on 7,200 benchmark players).
+    Null when the game ended first."""
+    key = ["match_id", "player_slot"]
+    lf = stats.select(*key, "time_s", "creep_kills").filter(pl.col("creep_kills").is_not_null())
+    before = lf.filter(pl.col("time_s") <= at_s).sort("time_s").group_by(key).last().rename({"time_s": "t0", "creep_kills": "c0"})
+    after = lf.filter(pl.col("time_s") >= at_s).sort("time_s").group_by(key).first().rename({"time_s": "t1", "creep_kills": "c1"})
+    return (before.join(after, on=key, how="inner").with_columns(
+        last_hits_10=pl.when(pl.col("t1") > pl.col("t0"))
+        .then(pl.col("c0") + (pl.col("c1") - pl.col("c0")).cast(pl.Float64) * (at_s - pl.col("t0")) / (pl.col("t1") - pl.col("t0")))
+        .otherwise(pl.col("c0").cast(pl.Float64)))
+        .select(*key, "last_hits_10").collect())
 
 
 def derive(rows: pl.DataFrame) -> pl.DataFrame:

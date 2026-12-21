@@ -330,7 +330,7 @@ const TIPS = {
   nw_10: "Last-hit every trooper and shoot the orb as it rises, before the enemy can deny it. Stay on your wave until about 6:00 unless it's pushed into their Guardian.",
   nw_20: "After lane, keep a wave and a camp on your path: clear your wave, take the nearest jungle camp, then meet the next wave instead of walking empty.",
   souls_per_min: "Never walk across the map empty-handed: every rotation should pass through a wave or a jungle camp.",
-  last_hit_rate_10: "Shoot a trooper only when your shot kills it, then shoot the orb. Don't take a trade that costs you a wave.",
+  last_hits_10: "Shoot a trooper only when your shot kills it, then shoot the orb. Don't take a trade that costs you a wave.",
   lane_nw_diff_10: "Win the wave before the trade: secure your orbs, deny theirs, and buy sustain early if you're losing trades.",
   deaths_0_10: "Before 10:00, back off as soon as your lane partner leaves or an enemy laner disappears from the map.",
   deaths_10_20: "In mid game, push only the lane closest to your team, and leave when two enemies go missing.",

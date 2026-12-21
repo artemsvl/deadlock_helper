@@ -221,7 +221,7 @@ BACKFILL = {"sources": _sources_part, "activity_minutes": _activity_part, "playe
 
 def backfill(paths: Paths) -> int:
     """Write missing tables for already-built parts (same part name), so a new table needs no full rebuild."""
-    done = add_shot_columns(paths) + sum(backfill_staged(paths, t) for t in STAGED)
+    done = add_shot_columns(paths) + add_last_hits_column(paths) + sum(backfill_staged(paths, t) for t in STAGED)
     for table, fn in {**BACKFILL, **STAGED}.items():
         missing = sorted(_parts(paths, "matches") - _parts(paths, table))
         if missing:
@@ -269,6 +269,37 @@ def add_shot_columns(paths: Paths) -> int:
         done += 1
     if done:
         print(f"added shot columns to {done} player_features files")
+    return done
+
+
+def add_last_hits_column(paths: Paths) -> int:
+    """Add last_hits_10 (troopers last-hit by 10:00, a count) to player_features files built before it
+    existed, from the stats snapshots of the same part (or the same local game). Rewrites only files that
+    lack it, so it's a no-op once done."""
+    from .features import FEATURE_SCHEMA
+    from .grades import last_hits_at
+
+    done = 0
+    pairs = [(paths.table_dir("player_features") / f"{s}.parquet", paths.table_dir("stats") / f"{s}.parquet")
+             for s in sorted(_parts(paths, "player_features"))]
+    local = paths.local_table_dir("player_features")
+    if local.exists():
+        pairs += [(f, paths.local_table_dir("stats") / f.name) for f in sorted(local.glob("*.parquet"))]
+    for feats_file, stats_file in pairs:
+        if "last_hits_10" in pl.read_parquet_schema(feats_file):
+            continue
+        feats = pl.read_parquet(feats_file)
+        if stats_file.exists():
+            lh = last_hits_at(pl.scan_parquet(stats_file), 600)
+            feats = feats.join(lh, on=["match_id", "player_slot"], how="left")
+        else:
+            feats = feats.with_columns(last_hits_10=pl.lit(None, pl.Float64))
+        feats = feats.with_columns(pl.col("last_hits_10").cast(pl.Float64))
+        order = [c for c in FEATURE_SCHEMA if c in feats.columns] + [c for c in feats.columns if c not in FEATURE_SCHEMA]
+        _write(feats_file, [feats.select(order)])
+        done += 1
+    if done:
+        print(f"added last_hits_10 to {done} player_features files")
     return done
 
 

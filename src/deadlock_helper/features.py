@@ -282,7 +282,10 @@ def player_features(
         neutral10 = (s10.get("gold_neutral_creep") or 0) + (s10.get("gold_neutral_creep_orbs") or 0)
         lane10 = (s10.get("gold_lane_creep") or 0) + (s10.get("gold_lane_creep_orbs") or 0)
         r["jungle_souls_10"] = neutral10 / (neutral10 + lane10) if neutral10 + lane10 else None
+        # kept for older tables; nothing reads it now: the share of "available" troopers shrinks the longer you
+        # stand next to troopers someone else kills, and barely tracks souls (see last_hits_at)
         r["last_hit_rate_10"] = (s10.get("creep_kills") or 0) / s10["possible_creeps"] if s10.get("possible_creeps") else None
+        r["last_hits_10"] = creep_kills_at(snaps.get(slot) or [], 600)
         r["denies_10"] = s10.get("denies")
         opponents = [q["player_slot"] for q in players if q["team"] == enemy and q.get("laning_lane") == p.get("laning_lane")]
         if r["nw_10"] is not None and opponents:
@@ -436,6 +439,18 @@ def player_features(
 
 SHOT_COLUMNS = ("hero_hits_per_min", "other_hits_per_min", "misses_per_min")
 
+
+def creep_kills_at(snaps: list[dict[str, Any]], t: float) -> float | None:
+    """Troopers last-hit by `t`, interpolated between the stat snapshots either side (the game records
+    9:00 and 12:00, not 10:00); None when the game ended first. Same as grades.last_hits_at, per player."""
+    ss = [(s.get("time_stamp_s") or 0, s.get("creep_kills")) for s in snaps if s.get("creep_kills") is not None]
+    before = [x for x in ss if x[0] <= t]
+    after = [x for x in ss if x[0] >= t]
+    if not before or not after:
+        return None
+    (t0, c0), (t1, c1) = before[-1], after[0]
+    return float(c0) if t1 == t0 else c0 + (c1 - c0) * (t - t0) / (t1 - t0)
+
 # Stacks some heroes build on one of their own abilities over a game (Vindicta's Assassinate, Grey Talon's
 # Guided Owl, Bebop's Sticky Bomb, Drifter's Bloodscent, Mina's Nox Nostra, ...): the game reports them per
 # player as ability_stats. Item stacks (Trophy Collector, Glass Cannon) are left out.
@@ -507,7 +522,7 @@ FEATURE_SCHEMA: dict[str, Any] = {
     "duration_s": pl.UInt32,
     "nw_5": _F, "nw_10": _F, "nw_15": _F, "nw_20": _F, "souls_per_min": _F,
     **{f"income_{g}": _F for g in INCOME_GROUPS},
-    "jungle_souls_10": _F, "last_hit_rate_10": _F, "denies_10": pl.Int32, "lane_nw_diff_10": _F,
+    "jungle_souls_10": _F, "last_hit_rate_10": _F, "last_hits_10": _F, "denies_10": pl.Int32, "lane_nw_diff_10": _F,
     **{k: _F for k in ("eco_lasthits", "eco_orbs", "eco_jungle", "eco_kills", "eco_assists", "eco_objectives",
                        "eco_breakables", "eco_denies", "eco_other", "eco_orb_share", "eco_missed_troopers", "eco_lost")},
     "souls_lost_on_death": pl.Int64, "nw_vs_team_end": _F,

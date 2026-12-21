@@ -534,7 +534,7 @@ function buildsSection(heroId, meta, heroNameText) {
 
 // ------------------------------------------------------------------ lane matchups
 const LANE_COMPARE = {
-  last_hit_rate_10: ["Last hits / troopers by 10:00", "pct"], deaths_0_10: ["Deaths before 10:00", "count"],
+  last_hits_10: ["Last hits by 10:00", "count"], deaths_0_10: ["Deaths before 10:00", "count"],
   jungle_0_10: ["Time in jungle, 0–10 min", "pct"], left_lane_s: ["Left lane at", "time"], hero_damage_per_min: ["Hero damage per minute", "num"],
 };
 

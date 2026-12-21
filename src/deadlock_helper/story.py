@@ -132,7 +132,7 @@ def _value(r: dict[str, Any], key: str) -> Any:
 
 def _lane(r: dict[str, Any]) -> dict[str, Any] | None:
     c = _cmp(r)
-    lh, diff, nw = c.get("last_hit_rate_10"), c.get("lane_nw_diff_10"), c.get("nw_10")
+    lh, diff, nw = c.get("last_hits_10"), c.get("lane_nw_diff_10"), c.get("nw_10")
     if not (is_bad(lh) or is_bad(diff)):
         return None
     opp = [o.get("hero") for o in (r.get("lobby") or {}).get("lane_opponents") or []]
@@ -140,7 +140,7 @@ def _lane(r: dict[str, Any]) -> dict[str, Any] | None:
     evidence = []
     if lh and lh.get("value") is not None:
         ref = lh.get("peer_median")
-        evidence.append(f"{pct(lh['value'])} of troopers last-hit by 10:00" + (f" (your level {pct(ref)})" if ref is not None else "")
+        evidence.append(f"{round(lh['value'])} troopers last-hit by 10:00" + (f" (players at your level {round(ref)})" if ref is not None else "")
                         + (f"; {round(missed)} troopers missed" if missed else "") + ".")
     if diff and diff.get("value") is not None:
         v = diff["value"]
@@ -149,7 +149,7 @@ def _lane(r: dict[str, Any]) -> dict[str, Any] | None:
                         + (f", where players at your level usually end {souls(ref, signed=True)}" if ref is not None else "") + ".")
     worse_lh = (badness(lh) or 0) >= (badness(diff) or 0)
     if worse_lh and lh and lh.get("value") is not None:
-        title = f"{pct(lh['value'])} of troopers last-hit by 10:00"
+        title = f"{round(lh['value'])} last hits by 10:00"
         fix = "Shoot a trooper only when your shot kills it, then shoot the orb as it rises. Stay on your wave until about 6:00."
     else:
         title = f"{souls(diff['value'], signed=True)} against your lane at 10:00"

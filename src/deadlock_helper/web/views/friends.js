@@ -201,7 +201,6 @@ const COMPARE = [
   ["Kills + assists per death", (s) => s.kda, (v) => v?.toFixed(2), true],
   ["Kills / deaths / assists", (s) => s.kills, (_, s) => `${s.kills?.toFixed(1)} / ${s.deaths?.toFixed(1)} / ${s.assists?.toFixed(1)}`, null],
   ["Souls per minute", (s) => s.souls_per_min, (v) => (v == null ? "–" : Math.round(v).toLocaleString()), true],
-  ["Last hits per minute", (s) => s.last_hits_per_min, (v) => v?.toFixed(1), true],
   ["Denies per game", (s) => s.denies, (v) => v?.toFixed(1), true],
   ["Game length", (s) => s.duration_s, (v) => (v == null ? "–" : clock(v)), null],
   ["Games in the last 30 days", (s) => s.games_30d, (v) => String(v ?? "–"), null],

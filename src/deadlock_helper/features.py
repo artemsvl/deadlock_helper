@@ -28,8 +28,8 @@ INCOME_GROUPS = ("lane", "jungle", "heroes", "objectives", "crates", "other")
 
 # Where the souls at 10:00 came from: (feature, stat fields or gold source ids summed).
 ECONOMY_PARTS = {
-    "eco_lasthits": ("gold_lane_creep",),          # trooper souls from last hits
-    "eco_orbs": ("gold_lane_creep_orbs",),         # trooper orbs secured
+    "eco_lasthits": ("gold_lane_creep",),          # trooper ground orbs + melee/Rake auto-confirms
+    "eco_orbs": ("gold_lane_creep_orbs",),         # trooper floating orbs (shot + auto-popped)
     "eco_jungle": ("gold_neutral_creep", "gold_neutral_creep_orbs"),
     "eco_kills": ("gold_player", "gold_player_orbs"),
     "eco_assists": (6,),
@@ -40,10 +40,23 @@ ECONOMY_PARTS = {
 }
 
 
+def with_lane_souls_10(df: pl.DataFrame | pl.LazyFrame):
+    """Ensure `lane_souls_10` (total trooper souls by 10:00) exists, deriving it from
+    `eco_lasthits + eco_orbs` on parquet tables built before the column was written directly."""
+    names = df.collect_schema().names() if isinstance(df, pl.LazyFrame) else df.columns
+    if "lane_souls_10" in names:
+        if "eco_lasthits" in names and "eco_orbs" in names:
+            return df.with_columns(pl.col("lane_souls_10").fill_null(pl.col("eco_lasthits") + pl.col("eco_orbs")))
+        return df
+    if "eco_lasthits" in names and "eco_orbs" in names:
+        return df.with_columns((pl.col("eco_lasthits") + pl.col("eco_orbs")).alias("lane_souls_10"))
+    return df
+
+
 def early_economy(snaps: list[dict[str, Any]], t: float, duration: float) -> dict[str, Any]:
-    """Souls by source at time t (linear between the ~3-minute stat snapshots), the share of
-    trooper souls that came from secured orbs, troopers missed and souls lost on death."""
-    out: dict[str, Any] = dict.fromkeys([*ECONOMY_PARTS, "eco_orb_share", "eco_missed_troopers", "eco_lost"], None)
+    """Souls by source at time t (linear between the ~3-minute stat snapshots), combined
+    trooper souls (`lane_souls_10`), floating-orb share, and souls lost on death."""
+    out: dict[str, Any] = dict.fromkeys([*ECONOMY_PARTS, "lane_souls_10", "eco_orb_share", "eco_missed_troopers", "eco_lost"], None)
     if not snaps or t > duration:
         return out
     times = np.array([0.0] + [s.get("time_stamp_s") or 0 for s in snaps])
@@ -60,6 +73,7 @@ def early_economy(snaps: list[dict[str, Any]], t: float, duration: float) -> dic
     for name, keys in ECONOMY_PARTS.items():
         out[name] = at(keys)
     trooper = out["eco_lasthits"] + out["eco_orbs"]
+    out["lane_souls_10"] = trooper
     out["eco_orb_share"] = out["eco_orbs"] / trooper if trooper else None
     out["eco_missed_troopers"] = at(("possible_creeps",)) - at(("creep_kills",))
     out["eco_lost"] = at(("gold_death_loss",))
@@ -522,7 +536,7 @@ FEATURE_SCHEMA: dict[str, Any] = {
     "duration_s": pl.UInt32,
     "nw_5": _F, "nw_10": _F, "nw_15": _F, "nw_20": _F, "souls_per_min": _F,
     **{f"income_{g}": _F for g in INCOME_GROUPS},
-    "jungle_souls_10": _F, "last_hit_rate_10": _F, "last_hits_10": _F, "denies_10": pl.Int32, "lane_nw_diff_10": _F,
+    "jungle_souls_10": _F, "lane_souls_10": _F, "last_hit_rate_10": _F, "last_hits_10": _F, "denies_10": pl.Int32, "lane_nw_diff_10": _F,
     **{k: _F for k in ("eco_lasthits", "eco_orbs", "eco_jungle", "eco_kills", "eco_assists", "eco_objectives",
                        "eco_breakables", "eco_denies", "eco_other", "eco_orb_share", "eco_missed_troopers", "eco_lost")},
     "souls_lost_on_death": pl.Int64, "nw_vs_team_end": _F,

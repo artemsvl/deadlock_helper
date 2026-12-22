@@ -4,7 +4,7 @@ import { api, fmtValue, h, heroName, loadPlot, plotStyle } from "../ui.js";
 import { CUTOFFS, GRADE_HELP, gradeBadge, letterFor } from "./grades.js";
 
 // Shown first; the rest sit behind "More measures".
-const KEY_MEASURES = ["nw_10", "last_hits_10", "hero_damage_per_min", "objective_presence", "time_dead_share", "teamfight_presence"];
+const KEY_MEASURES = ["nw_10", "lane_souls_10", "hero_damage_per_min", "objective_presence", "time_dead_share", "teamfight_presence"];
 // Validated pair for the dark surface (dataviz validator: all checks pass); "your level" is a neutral reference line.
 const COLORS = { you: "#d07a12", top: "#5486cf", peer: "#9b9284" };
 const WINDOW = 5;

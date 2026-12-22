@@ -40,12 +40,10 @@ MEASURES = {
 
 
 # Measured on this app's own ranked games (players' own rank), not the API: totals per game mislead across
-# ranks because higher-rank games are shorter (38.6 min at Initiate, 31 at Eternus) and those players leave
-# lane earlier for the jungle, so last hits per game fall with rank while last hits per minute and last hits
-# by 10:00 rise. measure -> (label, unit, higher is better)
+# ranks because higher-rank games are shorter (38.6 min at Initiate, 31 at Eternus). Trooper souls by 10:00
+# directly capture laning farm (ground orbs + floating orbs + melee confirms). measure -> (label, unit, higher is better)
 LOCAL_MEASURES = {
-    "last_hits_per_min": ("Last hits per minute", "rate", True),
-    "last_hits_10": ("Troopers last-hit by 10:00", "count", True),
+    "lane_souls_10": ("Trooper souls by 10:00", "souls", True),
 }
 HIDDEN = {"last_hits"}  # still used by the hero pool, but not drawn on the ladder (see above)
 _local_cache: dict[tuple, dict[int, dict[str, Any]]] = {}
@@ -53,6 +51,8 @@ _local_cache: dict[tuple, dict[int, dict[str, Any]]] = {}
 
 def local_tiers(paths: Paths, hero_id: int | None, min_games: int = 30) -> dict[int, dict[str, Any]]:
     """{tier: {measure: {percentile25/50/75}}} for LOCAL_MEASURES from the built ranked games."""
+    from .features import with_lane_souls_10
+
     parts = len(list(paths.table_dir("matches").glob("*.parquet"))) if paths.table_dir("matches").exists() else 0
     key = (hero_id, parts)
     if key in _local_cache:
@@ -62,9 +62,10 @@ def local_tiers(paths: Paths, hero_id: int | None, min_games: int = 30) -> dict[
         players = scan(paths, "players").filter(pl.col("rank").is_not_null() & pl.col("abandon_match_time_s").is_null())
         if hero_id is not None:
             players = players.filter(pl.col("hero_id") == hero_id)
-        d = (players.select("match_id", "player_slot", "rank", "last_hits")
-             .join(scan(paths, "player_features").select("match_id", "player_slot", "duration_s", "last_hits_10"), on=["match_id", "player_slot"])
-             .with_columns(tier=pl.col("rank") // 10, last_hits_per_min=pl.col("last_hits") / (pl.col("duration_s") / 60).clip(lower_bound=1))
+        feats = with_lane_souls_10(scan(paths, "player_features"))
+        d = (players.select("match_id", "player_slot", "rank")
+             .join(feats.select("match_id", "player_slot", "lane_souls_10"), on=["match_id", "player_slot"])
+             .with_columns(tier=pl.col("rank") // 10)
              .collect())
         for (tier,), g in d.group_by("tier"):
             if g.height < min_games:
@@ -145,7 +146,9 @@ def player_values(paths: Paths, account_id: int, hero_id: int | None) -> dict[st
         last_hits_per_min=pl.col("last_hits") / minutes,
     )
     if feats is not None:
-        d = d.join(feats.select("match_id", "player_slot", "last_hits_10").unique(["match_id", "player_slot"]).collect(),
+        from .features import with_lane_souls_10
+
+        d = d.join(with_lane_souls_10(feats).select("match_id", "player_slot", "lane_souls_10").unique(["match_id", "player_slot"]).collect(),
                    on=["match_id", "player_slot"], how="left")
     out: dict[str, Any] = {"games": d.height}
     for k in [*MEASURES, *LOCAL_MEASURES]:
@@ -282,7 +285,7 @@ def percentile_in(dist: dict[str, Any], value: float | None, higher_is_better: b
     return pct if higher_is_better else 100.0 - pct
 
 
-POOL_MEASURES = ("player_damage_per_min", "boss_damage_per_min", "net_worth_per_min", "last_hits", "deaths")
+POOL_MEASURES = ("player_damage_per_min", "boss_damage_per_min", "net_worth_per_min", "denies", "deaths")
 
 
 def hero_pool(paths: Paths, account_id: int, target_tier: int, since: datetime | None, min_games: int = 1) -> list[dict[str, Any]]:
@@ -317,7 +320,7 @@ def hero_pool(paths: Paths, account_id: int, target_tier: int, since: datetime |
 # lowest tier to the highest; the rest are listed as the same at every rank.
 SEPARATORS = [
     ("nw_10", "Souls at 10:00", "souls"),
-    ("last_hits_10", "Troopers last-hit by 10:00", "count"),
+    ("lane_souls_10", "Trooper souls by 10:00", "souls"),
     ("jungle_0_10", "Time in the jungle, first 10 min", "pct"),
     ("left_lane_min", "Leaves lane at minute", "minute"),
     ("first_3200_s", "First 3.2k item", "time"),
@@ -333,13 +336,15 @@ FLAT_CANDIDATES = [
     ("hero_damage_per_min", "Hero damage per minute", "number"),
     ("kills_per_10", "Kills per 10 min", "rate"),
     ("deaths_per_10", "Deaths per 10 min", "rate"),
-    ("last_hits_per_min", "Last hits per minute", "rate"),
     ("headshot_rate", "Headshot rate", "pct"),
 ]
 _sep_cache: dict[tuple, Any] = {}
 
 
 def _rank_rows(lf_players: pl.LazyFrame, lf_feats: pl.LazyFrame, lf_extra: pl.LazyFrame | None) -> pl.LazyFrame:
+    from .features import with_lane_souls_10
+
+    lf_feats = with_lane_souls_10(lf_feats)
     d = lf_players.join(lf_feats.drop([c for c in ("hero_id", "team", "won", "deaths") if c in lf_feats.collect_schema().names()]),
                         on=["match_id", "player_slot"])
     if lf_extra is not None:

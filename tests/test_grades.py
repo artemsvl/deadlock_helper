@@ -21,7 +21,7 @@ def synthetic(n_matches=60, seed=0, boost=None):
             rows.append({
                 "match_id": m, "player_slot": slot, "hero_id": hero, "team": team, "won": team == m % 2,
                 "duration_s": 1800, "deaths": max(0, round(8 / good)), "time_dead_s": int(200 / good),
-                "nw_10": 5000 * good * (2 if hero == 1 else 1), "lane_nw_diff_10": 500 * (good - 1), "last_hits_10": 20 * good,
+                "nw_10": 5000 * good * (2 if hero == 1 else 1), "lane_nw_diff_10": 500 * (good - 1), "lane_souls_10": 3500 * good,
                 "denies_10": 3 * good, "deaths_0_10": max(0, round(2 / good)), "souls_per_min": 900 * good * (2 if hero == 1 else 1),
                 "nw_20": 15000 * good, "powerups_permanent": 8 * good, "hero_damage_per_min": 800 * good, "kill_participation": 0.5 * good,
                 "teamfight_presence": 0.7 * good, "hero_hits_per_min": 6 * good, "headshot_rate": 0.2 * good,

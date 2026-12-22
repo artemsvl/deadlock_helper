@@ -32,9 +32,18 @@ factual and short.
 
 ## Souls (the economy)
 
-- **Sources:** last-hitting troopers (and confirming or denying their orbs), jungle camps,
-  crates, hero kills and assists, objectives, the urn, the rift, the mid-boss, and
+- **Sources:** lane troopers (ground orbs + floating orbs, or 100% auto-confirmed on melee / Mina's Rake),
+  jungle camps, crates, hero kills and assists, objectives, the urn, the rift, the mid-boss, and
   catch-up ticks.
+- **How trooper souls work (and how Valve's protobuf records them):** killing blows are no longer
+  required to spawn souls. Each dying trooper splits its bounty roughly 50% into a **ground orb**
+  (collected by walking near it before it expires) and 50% into a **floating orb** (auto-popped if
+  uncontested, or contested by shooting/denying); a melee kill (or Mina's Rake) auto-confirms 100%
+  immediately with no floating orb. In match metadata, `gold_lane_creep` holds ground orbs +
+  melee/Rake auto-confirms (shared across nearby lane partners), while `gold_lane_creep_orbs` holds
+  all secured floating orbs (both actively shot and auto-popped). Combined `gold_lane_creep +
+  gold_lane_creep_orbs` (`lane_souls_10`) is total trooper farm; `creep_kills` only counts killing
+  blows and does not reflect souls collected.
 - **Lane income stays the main income all game.** Guides agree the most common mistake is
   leaving waves unfarmed (rotating before your wave has crashed, or jungling while your
   lane troopers are alive).
@@ -75,7 +84,7 @@ factual and short.
 |---|---|---|
 | Economy | net worth at 5/10/15/20 min, souls per minute | the outcome of farming |
 | Economy | souls by source (lane, jungle, heroes, objectives, crates) | where income came from |
-| Laning | last hits / available troopers at ~10 min, denies, net worth vs lane opponents at 10 min | lane won or lost |
+| Laning | trooper souls by 10:00 (`gold_lane_creep + gold_lane_creep_orbs`), 0–9:00 lane soul extraction waterfall, denies, net worth vs lane opponents at 10 min | lane won or lost |
 | Laning | when you first left lane for 20+ s | early rotations cost farm |
 | Deaths | deaths per phase, time spent dead | late deaths cost more |
 | Deaths | souls lost on death | dying with unsecured jungle souls |
@@ -136,8 +145,10 @@ What top players actually do (this dataset):
 
 ### Known conflicts in sources
 
-- **Lane souls:** the wiki and some guides disagree on whether troopers pay out on death or
-  through orbs during laning. That's why there's no "orb secure rate" metric.
+- **Lane souls:** ground orbs and melee/Rake auto-confirms both write to `gold_lane_creep`, while
+  actively shot and uncontested auto-popped floating orbs both write to `gold_lane_creep_orbs`.
+  That's why there's no "orb secure rate" metric, and why ground-orb expiration vs. melee confirms
+  can only be bounded one-sidedly from metadata (`glc − glco = M + D_opp − U`).
 - **Soul Urn payout:** floating orbs (Souls page) vs haunted souls (Map page).
 - **Exact bullet resistances** of Shrines and Base Guardians differ between wiki sections.
 

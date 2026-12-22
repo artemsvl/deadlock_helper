@@ -785,7 +785,7 @@ class Dataset:
     # ------------------------------------------------------------------ best players per hero
     # (key, label, unit, higher-is-"more") for describing how a player plays relative to the hero's norm
     PLAYER_TRAITS = [
-        ("nw_10", "Souls at 10:00", "souls"), ("last_hits_10", "Last hits by 10:00", "count"),
+        ("nw_10", "Souls at 10:00", "souls"), ("lane_souls_10", "Trooper souls by 10:00", "souls"),
         ("jungle_0_10", "Time in jungle, 0–10 min", "pct"), ("left_lane_s", "Leaves lane at", "time"),
         ("other_lane_10_20", "Time in other lanes, 10–20", "pct"), ("first_3200_s", "First 3.2k item", "time"),
         ("hero_damage_per_min", "Hero damage per minute", "number"), ("kill_participation", "Kill participation", "pct"),
@@ -807,7 +807,9 @@ class Dataset:
             return {"players": []}
         ids = self.players.filter(pl.col("hero_id") == hero_id).select(
             "match_id", "player_slot", "account_id", "lb_name", "lb_rank", "lb_region", "top", "won")
-        f = feats.drop([c for c in ("won", "top") if c in feats.columns]).join(ids, on=["match_id", "player_slot"])
+        from .features import with_lane_souls_10
+
+        f = with_lane_souls_10(feats.drop([c for c in ("won", "top") if c in feats.columns]).join(ids, on=["match_id", "player_slot"]))
         hero_wr = float(f["won"].mean())
         per = (f.filter(pl.col("top")).group_by("account_id")
                .agg(games=pl.len(), wins=pl.col("won").sum(), rank=pl.col("lb_rank").min(),
@@ -1032,11 +1034,13 @@ class Dataset:
         rates = rates.with_columns(z=(pl.col("diff") / pl.Series(se).replace(0, None)).fill_null(0))
         out["items"] = rates.filter((pl.col("rate_vs") >= 0.1) | (pl.col("rate_other") >= 0.1)).sort("z", descending=True).to_dicts()
         # within this matchup: lanes won vs lost
-        vs = rows.filter(pl.col("enemy") == enemy).unique(["match_id", "player_slot"])
+        from .features import with_lane_souls_10
+
+        vs = with_lane_souls_10(rows.filter(pl.col("enemy") == enemy).unique(["match_id", "player_slot"]))
         won = vs.filter(pl.col("lane_nw_diff_10") > 0)
         lost = vs.filter(pl.col("lane_nw_diff_10") <= 0)
         if won.height >= 5 and lost.height >= 5:
-            cols = [c for c in ("last_hits_10", "deaths_0_10", "jungle_0_10", "left_lane_s", "hero_damage_per_min") if c in vs.columns]
+            cols = [c for c in ("lane_souls_10", "deaths_0_10", "jungle_0_10", "left_lane_s", "hero_damage_per_min") if c in vs.columns]
             out["won_lanes"] = {
                 "won": won.height, "lost": lost.height,
                 "compare": [{"key": c, "won": won[c].median(), "lost": lost[c].median()} for c in cols],

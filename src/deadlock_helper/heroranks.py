@@ -29,7 +29,7 @@ MEASURES = {
     "net_worth_per_min": ("Souls per minute", "number", True),
     "player_damage_per_min": ("Hero damage per minute", "number", True),
     "boss_damage_per_min": ("Objective damage per minute", "number", True),
-    "last_hits": ("Last hits", "number", True),
+    "denies": ("Denies", "number", True),
     "deaths": ("Deaths", "count", False),
     "kda": ("KDA", "ratio", True),
     "accuracy": ("Shot accuracy", "pct", True),

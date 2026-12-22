@@ -259,3 +259,25 @@ def test_lane_extraction_waterfall(tables, geom):
     # Lower bounds are mutually exclusive and non-negative
     assert le["ground_gap_lb"] >= 0 and le["melee_lb"] >= 0
     assert not (le["ground_gap_lb"] > 0 and le["melee_lb"] > 0)
+
+
+def test_lane_souls_10_replaces_last_hits_10(tables, geom):
+    """lane_souls_10 replaces last_hits_10 across reviews, lobby rankings, grades, badges, and legacy parquet."""
+    from deadlock_helper import badges, grades, review
+    from deadlock_helper.assets import Assets
+    from deadlock_helper.features import with_lane_souls_10
+
+    # Legacy table without lane_souls_10 derives it from eco_lasthits + eco_orbs
+    legacy = tables["player_features"].drop("lane_souls_10")
+    derived = with_lane_souls_10(legacy)
+    assert "lane_souls_10" in derived.columns
+    assert derived["lane_souls_10"].to_list() == (legacy["eco_lasthits"] + legacy["eco_orbs"]).to_list()
+
+    # Lobby & review metrics use lane_souls_10 instead of last_hits_10
+    lobby = review._lobby({**tables, "player_features": legacy}, slot=2, team=0, lane="green", assets=Assets({}, {}, {}))
+    keys = [m["key"] for m in lobby["metrics"]]
+    assert "lane_souls_10" in keys and "last_hits_10" not in keys
+    assert any(m.key == "lane_souls_10" for m in review.METRICS) and not any(m.key == "last_hits_10" for m in review.METRICS)
+    assert any(k == "lane_souls_10" for k, _, _ in grades.MEASURES) and not any(k == "last_hits_10" for k, _, _ in grades.MEASURES)
+    surgeon = next(b for b in badges.BADGES if b.key == "surgeon")
+    assert surgeon.col == "lane_souls_10" and surgeon.unit == "souls"

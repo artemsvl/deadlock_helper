@@ -132,32 +132,37 @@ def _value(r: dict[str, Any], key: str) -> Any:
 
 def _lane(r: dict[str, Any]) -> dict[str, Any] | None:
     c = _cmp(r)
-    lh, diff, nw = c.get("last_hits_10"), c.get("lane_nw_diff_10"), c.get("nw_10")
-    if not (is_bad(lh) or is_bad(diff)):
+    farm, diff, nw = c.get("lane_souls_10"), c.get("lane_nw_diff_10"), c.get("nw_10")
+    if not (is_bad(farm) or is_bad(diff)):
         return None
     opp = [o.get("hero") for o in (r.get("lobby") or {}).get("lane_opponents") or []]
-    missed = ((r.get("economy") or {}).get("you") or {}).get("missed")
+    le = r.get("lane_extraction") or {}
     evidence = []
-    if lh and lh.get("value") is not None:
-        ref = lh.get("peer_median")
-        evidence.append(f"{round(lh['value'])} troopers last-hit by 10:00" + (f" (players at your level {round(ref)})" if ref is not None else "")
-                        + (f"; {round(missed)} troopers missed" if missed else "") + ".")
+    if farm and farm.get("value") is not None:
+        ref = farm.get("peer_median")
+        extra = ""
+        if le.get("opp_denies", 0) >= 5:
+            extra = f"; lane opponents denied {round(le['opp_denies'])} orbs"
+        elif le.get("ground_gap_lb", 0) >= 100:
+            extra = f"; at least {round(le['ground_gap_lb'] / 10) * 10} souls lost to uncollected ground orbs"
+        evidence.append(f"{souls(farm['value'])} trooper souls by 10:00"
+                        + (f" (players at your level {souls(ref)})" if ref is not None else "") + extra + ".")
     if diff and diff.get("value") is not None:
         v = diff["value"]
         ref = diff.get("peer_median")
         evidence.append(f"{souls(v, signed=True)} against {names(opp) or 'your lane opponents'} at 10:00"
                         + (f", where players at your level usually end {souls(ref, signed=True)}" if ref is not None else "") + ".")
-    worse_lh = (badness(lh) or 0) >= (badness(diff) or 0)
-    if worse_lh and lh and lh.get("value") is not None:
-        title = f"{round(lh['value'])} last hits by 10:00"
-        fix = "Shoot a trooper only when your shot kills it, then shoot the orb as it rises. Stay on your wave until about 6:00."
+    worse_farm = (badness(farm) or 0) >= (badness(diff) or 0)
+    if worse_farm and farm and farm.get("value") is not None:
+        title = f"{souls(farm['value'])} trooper souls by 10:00"
+        fix = "Stay on your wave before 10:00, walk up to collect ground orbs, and contest floating orbs (or melee-confirm them) before the enemy denies them."
     else:
         title = f"{souls(diff['value'], signed=True)} against your lane at 10:00"
-        fix = "Win the wave before the trade: secure your orbs, deny theirs, and buy sustain early if you're losing trades."
+        fix = "Win the wave before the trade: collect ground orbs, contest floating orbs, and buy sustain early if you're losing trades."
     cost = diff["value"] if diff and diff.get("value") is not None and diff["value"] < 0 else None
     return {"key": "lane", "area": "Laning", "title": title, "evidence": " ".join(evidence), "fix": fix,
             "cost": f"{souls(-cost)} souls behind your lane at 10:00" if cost else None, "times": [{"t": 180, "label": "the lane at 3:00"}],
-            "severity": max(badness(lh) or 0, badness(diff) or 0) * 1.3 + (0.1 if is_bad(nw) else 0)}
+            "severity": max(badness(farm) or 0, badness(diff) or 0) * 1.3 + (0.1 if is_bad(nw) else 0)}
 
 
 def _first_deaths(r: dict[str, Any]) -> dict[str, Any] | None:

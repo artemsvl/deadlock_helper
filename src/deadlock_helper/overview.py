@@ -65,6 +65,7 @@ def _averages(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
         "kills": k / n, "deaths": d / n, "assists": a / n, "kda": (k + a) / max(d, 1),
         "souls_per_min": float(np.median([r["souls_per_min"] for r in rows])),
         "last_hits_per_min": float(np.median([r["last_hits_per_min"] for r in rows])),
+        "denies": float(np.mean([r["denies"] for r in rows])),
         "duration_s": float(np.median([r["duration_s"] or 0 for r in rows])),
     }
 
@@ -186,7 +187,7 @@ def wins_vs_losses(summary: dict[str, Any], reviews: list[dict[str, Any]], min_g
 # measures grouped into the skills a player can work on; each scored as the typical percentile of
 # your games among games at your level (50 = like them), oriented so higher is always better
 SKILLS = [
-    ("laning", "Laning", ("last_hits_10", "lane_nw_diff_10", "nw_10", "denies_10")),
+    ("laning", "Laning", ("lane_souls_10", "lane_nw_diff_10", "nw_10", "denies_10")),
     ("farming", "Farming", ("souls_per_min", "nw_20", "other_hits_per_min")),
     ("survival", "Staying alive", ("deaths_0_10", "deaths_10_20", "time_dead_share", "deaths_isolated", "deaths_outnumbered", "unspent_at_death")),
     ("fighting", "Fighting", ("hero_damage_per_min", "hero_hits_per_min", "kill_participation", "teamfight_presence", "teamfights_won")),
@@ -311,7 +312,7 @@ def matchups(reviews: list[dict[str, Any]], players: pl.DataFrame, account_id: i
 
 # ------------------------------------------------------------------ your winning numbers
 # early and controllable measures first; souls per minute and damage partly follow from winning
-THRESHOLD_MEASURES = ("nw_10", "lane_nw_diff_10", "last_hits_10", "deaths_0_10", "deaths_10_20", "first_3200_s",
+THRESHOLD_MEASURES = ("nw_10", "lane_nw_diff_10", "lane_souls_10", "deaths_0_10", "deaths_10_20", "first_3200_s",
                       "time_dead_share", "souls_per_min", "hero_damage_per_min")
 
 
@@ -420,7 +421,7 @@ def personal_bests(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         ("kills", "Most kills", lambda r: r["kills"], "count"),
         ("assists", "Most assists", lambda r: r["assists"], "count"),
         ("kda", "Best KDA", kda, "ratio"),
-        ("last_hits", "Most last hits per minute", lambda r: r["last_hits_per_min"], "rate"),
+        ("denies", "Most denies", lambda r: r["denies"], "count"),
     ]
     out = []
     for key, label, f, unit in picks:

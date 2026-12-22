@@ -21,7 +21,7 @@ METRIC_BY_KEY = {m.key: m for m in METRICS}
 # measures that move together; the headline list takes the worst one per family
 FAMILY = {
     "nw_10": "souls", "nw_20": "souls", "souls_per_min": "souls",
-    "last_hits_10": "laning", "lane_nw_diff_10": "laning",
+    "lane_souls_10": "laning", "lane_nw_diff_10": "laning",
     "deaths_0_10": "deaths", "deaths_10_20": "deaths", "time_dead_share": "deaths", "deaths_isolated": "deaths",
     "deaths_outnumbered": "deaths", "deaths_while_rich": "deaths", "souls_lost_on_death": "deaths",
     "objective_presence": "objectives", "midboss_presence": "objectives",

@@ -102,7 +102,7 @@ export function recordCard(meta, o, { account, heroFilter, title, grades = null 
       h("div", { class: "ov-kpis" },
         kpi(Math.round(t.souls_per_min).toLocaleString(), "souls per min", change("souls_per_min", 1, (v) => Math.round(v))),
         kpi(t.deaths.toFixed(1), "deaths per game", change("deaths", -1)),
-        kpi(t.last_hits_per_min.toFixed(1), "last hits per min", change("last_hits_per_min")),
+        kpi((t.denies ?? 0).toFixed(1), "denies per game", change("denies")),
         kpi(t.kda.toFixed(2), "KDA", h("small", { class: "ov-chg", "data-tip": "Kills / deaths / assists per game. KDA = (kills + assists) / deaths." },
           `${t.kills.toFixed(1)} / ${t.deaths.toFixed(1)} / ${t.assists.toFixed(1)}`)),
         kpi(clock(t.duration_s), "typical game"),
@@ -500,7 +500,7 @@ export function sessionsBlock(o) {
 }
 
 // ------------------------------------------------------------------ how steady your games are
-const STEADY = [["souls_per_min", "Souls per minute"], ["nw_10", "Souls at 10:00"], ["hero_damage_per_min", "Hero damage per minute"], ["last_hits_10", "Last hits by 10:00"]];
+const STEADY = [["souls_per_min", "Souls per minute"], ["nw_10", "Souls at 10:00"], ["hero_damage_per_min", "Hero damage per minute"], ["lane_souls_10", "Trooper souls by 10:00"]];
 
 export function steadiness(p) {
   const by = Object.fromEntries((p.metrics ?? []).map((m) => [m.key, m]));

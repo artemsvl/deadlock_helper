@@ -18,10 +18,10 @@ from typing import Any
 
 import polars as pl
 
-FORMAT = 2
+FORMAT = 3
 TOP_LEVELS = (0.90, 0.97, 0.99)  # "top" badges: top 10% / 3% / 1% of the hero's benchmark games
 MIN_HERO_GAMES = 200  # fewer than this and the hero uses thresholds over all heroes
-FEATURE_COLS = ("lane_nw_diff_10", "last_hits_10", "jungle_souls_10", "souls_per_min", "deaths_0_10", "deaths_10_20",
+FEATURE_COLS = ("lane_nw_diff_10", "eco_lasthits", "eco_orbs", "jungle_souls_10", "souls_per_min", "deaths_0_10", "deaths_10_20",
                 "team_fights", "teamfight_first_deaths", "hero_damage_per_min", "kill_participation", "enemy_half_10_20")
 EXTRA_COLS = ("unspent_per_min", "parry_success", "tf_won_converted", "tf_missed", "tf_late_joins",
               "objectives_lost_while_dead", "tf_missed_farming")
@@ -52,7 +52,7 @@ lost = lambda: ~pl.col("won")
 BADGES: tuple[Badge, ...] = (
     # lane
     Badge("lane_bully", "Lane Bully", "lane", "Ahead of your lane opponents at 10:00 by {levels} souls.", "min", "lane_nw_diff_10", (1800, 2900, 3750), "souls"),
-    Badge("surgeon", "Surgeon", "lane", "Last hits by 10:00 in the top {levels} of games on your hero.", "top", "last_hits_10"),
+    Badge("surgeon", "Surgeon", "lane", "Trooper souls by 10:00 in the top {levels} of games on your hero.", "top", "lane_souls_10", unit="souls"),
     Badge("not_today", "Not Today", "lane", "{levels} denies.", "min", "denies", (6, 9, 13)),
     Badge("clean_lane", "Clean Lane", "lane", "No deaths before 10:00 and ahead of your lane opponents.", "flag",
           when=lambda: (pl.col("deaths_0_10") == 0) & (pl.col("lane_nw_diff_10") > 0)),
@@ -119,6 +119,7 @@ def frame(scan: Callable[[str], pl.LazyFrame | None], match_ids: list[int] | Non
         .join(s("matches").select("match_id", "duration_s"), on="match_id", how="left")
         .join(s("player_features").select("match_id", "player_slot", *FEATURE_COLS), on=["match_id", "player_slot"], how="left")
         .join(s("player_extra").select("match_id", "player_slot", *EXTRA_COLS), on=["match_id", "player_slot"], how="left")
+        .with_columns(lane_souls_10=pl.col("eco_lasthits") + pl.col("eco_orbs"))
     )
     stats = s("stats").select("match_id", "player_slot", "time_s", "net_worth", *STAT_COLS)
     last = stats.group_by("match_id", "player_slot").agg(pl.col(*STAT_COLS).sort_by("time_s").last())

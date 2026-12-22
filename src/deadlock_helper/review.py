@@ -38,7 +38,7 @@ METRICS = [
     Metric("nw_10", "Souls at 10:00", "Economy", +1, "souls", 1.5, "the outcome of laning and farming"),
     Metric("nw_20", "Souls at 20:00", "Economy", +1, "souls", 1.2),
     Metric("souls_per_min", "Souls per minute", "Economy", +1, "souls", 1.0),
-    Metric("last_hits_10", "Last hits by 10:00", "Laning", +1, "count", 1.2,
+    Metric("lane_souls_10", "Trooper souls by 10:00", "Laning", +1, "souls", 1.2,
            "lane troopers are the main income all game"),
     Metric("lane_nw_diff_10", "Souls vs your lane opponents at 10:00", "Laning", +1, "souls", 1.3, "won or lost lane"),
     Metric("denies_10", "Denies by 10:00", "Laning", +1, "count", 0.4, "each deny takes the orb's souls from your lane opponent"),
@@ -113,6 +113,9 @@ GOOD, BAD = 0.75, 0.25  # percentile thresholds for strengths / things to improv
 
 
 def _with_derived(df: pl.DataFrame) -> pl.DataFrame:
+    from .features import with_lane_souls_10
+
+    df = with_lane_souls_10(df)
     df = df.with_columns(time_dead_share=pl.col("time_dead_s") / pl.col("duration_s").cast(pl.Float64))
     if "unspent_per_min" in df.columns:
         # souls held divided by income: rich players hold more simply because they earn more
@@ -303,7 +306,7 @@ def _fights(tables: dict[str, pl.DataFrame], slot: int, team: int, assets: Asset
 # (key, label, higher_is_better) ranked among the 12 players of the same match
 LOBBY_METRICS = [
     ("nw_10", "Souls at 10:00", True),
-    ("last_hits_10", "Last hits by 10:00", True),
+    ("lane_souls_10", "Trooper souls by 10:00", True),
     ("souls_per_min", "Souls per minute", True),
     ("hero_damage_per_min", "Hero damage per minute", True),
     ("kill_participation", "Kill participation", True),
@@ -315,9 +318,15 @@ LOBBY_METRICS = [
 
 def _lobby(tables: dict[str, pl.DataFrame], slot: int, team: int, lane: str | None, assets: Assets) -> dict[str, Any]:
     """Your rank among the other players of the same match: a benchmark at your own level."""
-    f = tables["player_features"].join(tables["players"].select("player_slot", "laning_lane", "hero_id"), on=["player_slot", "hero_id"])
+    from .features import with_lane_souls_10
+
+    f = with_lane_souls_10(tables["player_features"]).join(
+        tables["players"].select("player_slot", "laning_lane", "hero_id"), on=["player_slot", "hero_id"]
+    )
     rows = []
     for key, label, higher in LOBBY_METRICS:
+        if key not in f.columns:
+            continue
         vals = f.select("player_slot", "team", key).drop_nulls()
         mine = vals.filter(pl.col("player_slot") == slot)
         if mine.is_empty():
@@ -330,7 +339,7 @@ def _lobby(tables: dict[str, pl.DataFrame], slot: int, team: int, lane: str | No
                      "team_rank": int(team_better.sum()) + 1, "team_of": team_vals.height,
                      "lobby_median": float(vals[key].median())})
     opponents = [
-        {"hero": assets.hero_name(r["hero_id"]), "nw_10": r["nw_10"], "deaths": r["deaths"], "last_hits_10": r.get("last_hits_10")}
+        {"hero": assets.hero_name(r["hero_id"]), "nw_10": r["nw_10"], "deaths": r["deaths"], "lane_souls_10": r.get("lane_souls_10")}
         for r in f.filter((pl.col("team") != team) & (pl.col("laning_lane") == lane)).iter_rows(named=True)
     ]
     return {"metrics": rows, "lane_opponents": opponents}

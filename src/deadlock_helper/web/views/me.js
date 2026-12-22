@@ -329,11 +329,11 @@ function patternsView(p, account, q, meta) {
 // ------------------------------------------------------------------ next-game focus
 // One concrete thing to do differently, per measure (shown when that measure is the top gap).
 const TIPS = {
-  nw_10: "Last-hit every trooper and shoot the orb as it rises, before the enemy can deny it. Stay on your wave until about 6:00 unless it's pushed into their Guardian.",
+  nw_10: "Stay on your wave before 10:00, walk up to collect ground orbs, and secure floating orbs (or melee-confirm them) before the enemy denies them.",
   nw_20: "After lane, keep a wave and a camp on your path: clear your wave, take the nearest jungle camp, then meet the next wave instead of walking empty.",
   souls_per_min: "Never walk across the map empty-handed: every rotation should pass through a wave or a jungle camp.",
-  last_hits_10: "Shoot a trooper only when your shot kills it, then shoot the orb. Don't take a trade that costs you a wave.",
-  lane_nw_diff_10: "Win the wave before the trade: secure your orbs, deny theirs, and buy sustain early if you're losing trades.",
+  lane_souls_10: "Stay on your wave before 10:00, walk up to collect ground orbs, and contest floating orbs (or melee-confirm them) before the enemy denies them.",
+  lane_nw_diff_10: "Win the wave before the trade: collect ground orbs, contest floating orbs, and buy sustain early if you're losing trades.",
   deaths_0_10: "Before 10:00, back off as soon as your lane partner leaves or an enemy laner disappears from the map.",
   deaths_10_20: "In mid game, push only the lane closest to your team, and leave when two enemies go missing.",
   time_dead_share: "Respawn timers grow every minute. After 20:00, take fights only with a teammate next to you.",
@@ -346,10 +346,10 @@ const TIPS = {
   midboss_presence: "When the mid-boss is being hit, rotate to it: the Rejuvenator decides the next fight.",
   first_3200_s: "Pick your first 3.2k item before the game and don't buy small items on the way to it.",
   first_6400_s: "Once your core is done, save for one big item instead of several small ones.",
-  hero_damage_per_min: "Shoot heroes more: poke the enemy laner whenever they walk up to last-hit, and join fights near your lane.",
+  hero_damage_per_min: "Shoot heroes more: poke the enemy laner whenever they step up to collect ground orbs, and join fights near your lane.",
   kill_participation: "Fights happen near objectives. Rotate to them so you share the kill souls.",
-  hero_hits_per_min: "Keep your gun on heroes: poke whenever an enemy steps up to last-hit, and shoot in fights instead of only using abilities.",
-  other_hits_per_min: "Use your gun to farm: last-hit troopers, clear a camp between waves and shoot Guardians when your wave is on them.",
+  hero_hits_per_min: "Keep your gun on heroes: poke whenever an enemy steps up for ground orbs, and shoot in fights instead of only using abilities.",
+  other_hits_per_min: "Use your gun to farm: shove trooper waves, clear a camp between waves and shoot Guardians when your wave is on them.",
   hero_accuracy: "Shoot when the shot can land: get into your gun's full-damage range before firing, and stop at heroes behind cover.",
   bullet_close_share: "Close in before you shoot: past your gun's fall-off start (20 m for most heroes) every bullet loses damage. The Shooting tab of a game review shows your gun's curve.",
   misses_per_min: "Shoot when the shot can land: get into your gun's range before firing and stop shooting at heroes behind cover.",

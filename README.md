@@ -68,7 +68,7 @@ uv run deadlock-helper serve        # http://127.0.0.1:8765, opens a browser tab
 
 - **My games** (home): your recent games and what keeps coming back across them, in tabs.
   - **Overview:** pick the games it covers (last 20, last 50, since the patch, all games), in this order:
-    - the record with each game as a mark, souls per minute, deaths, last hits, KDA, game length and streak, with the
+    - the record with each game as a mark, souls per minute, deaths, denies, KDA, game length and streak, with the
       change against the same number of games before (match history: every game, no download);
     - the one thing to work on next game;
     - your game against players at your level as seven skills (laning, farming, staying alive, fighting, objectives,
@@ -93,7 +93,7 @@ uv run deadlock-helper serve        # http://127.0.0.1:8765, opens a browser tab
     your usual rank inside your own lobbies.
   - **Habits:** how you die (alone, outnumbered, enemy half) and items you keep skipping.
   - **Training plan:** three habits to practise, written by Claude from those patterns (optional).
-  - **Progress:** each measure across your games (souls at 10:00, last hits, hero damage, structures,
+  - **Progress:** each measure across your games (souls at 10:00, trooper souls by 10:00, hero damage, structures,
     time dead, team fights, and more), with a 5-game running median next to top players and your level.
   - **Games:** the list, each with a review and a replay.
   - **Badges:** bronze / silver / gold medals for things done in your last 20 games (Lane Bully, Converter,
@@ -107,7 +107,7 @@ uv run deadlock-helper serve        # http://127.0.0.1:8765, opens a browser tab
   kept per account. A friend's page has four tabs:
   - **Together:** win rate together vs each of you without the other (since your first game together),
     games against each other, hero pairs, who ends richer, the games with both reviews and the replay, squad badges.
-  - **Compare:** your last 50 games each side by side (win rate, KDA, souls and last hits per minute, …),
+  - **Compare:** your last 50 games each side by side (win rate, KDA, souls per minute, denies, …),
     recent form, rank, hero pools with the heroes you share.
   - **Teamwork:** downloads up to 10 games together and reads both players' positions: time within 25 m of each
     other (by phase, in wins vs losses), team fights taken together or alone and their win rate, deaths with the
@@ -159,7 +159,7 @@ uv run deadlock-helper serve        # http://127.0.0.1:8765, opens a browser tab
 - **Heroes**, in tabs per hero:
   - **By rank:** the hero at every rank tier (Initiate to Eternus) from deadlock-api.com's analytics over every ranked
     match since the patch: win rate around 50% with the hero's place among all heroes, pick rate, how souls, damage,
-    objective damage, last hits, deaths, KDA, accuracy and headshots change with rank, and at one tier the items
+    objective damage, denies, deaths, KDA, accuracy and headshots change with rank, and at one tier the items
     (share of games, win rate against the hero's) and the most common ability orders. Cached for a day
     (`data/cache/heroranks/`); the first view of a hero makes about 22 API calls.
   - **Abilities:** what each ability does (the game's own text and numbers, upgrade tiers I/II/III) and how

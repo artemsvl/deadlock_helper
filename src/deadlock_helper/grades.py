@@ -46,7 +46,7 @@ import numpy as np
 import polars as pl
 
 LOBBY_WEIGHT = 0.6
-GRADE_VERSION = 4  # bump when the formula changes: cached references and stored grades from an older formula are dropped
+GRADE_VERSION = 5  # bump when the formula changes: cached references and stored grades from an older formula are dropped
 # influence halfway between equal and the weights that best predict the higher-ranked player within a game;
 # see the module docstring and docs/game-knowledge.md
 CATEGORY_WEIGHTS = {"laning": 0.14, "farming": 0.23, "fighting": 0.39, "survival": 0.09, "objectives": 0.15}
@@ -59,7 +59,7 @@ MIN_HERO_SCORES = 300  # benchmark games a hero needs for its own score distribu
 # category -> [(measure, +1 higher is better / -1 lower is better, label)]
 CATEGORIES: list[tuple[str, str, list[tuple[str, int, str]]]] = [
     ("laning", "Laning", [("nw_10", 1, "Souls at 10:00"), ("lane_nw_diff_10", 1, "Souls vs your lane opponents at 10:00"),
-                          ("last_hits_10", 1, "Last hits by 10:00"), ("denies_10", 1, "Denies by 10:00"),
+                          ("lane_souls_10", 1, "Trooper souls by 10:00"), ("denies_10", 1, "Denies by 10:00"),
                           ("deaths_0_10", -1, "Deaths before 10:00")]),
     ("farming", "Farming", [("souls_per_min", 1, "Souls per minute"), ("nw_20", 1, "Souls at 20:00"),
                             ("powerups_permanent", 1, "Permanent power-ups")]),
@@ -107,6 +107,9 @@ def last_hits_at(stats: pl.LazyFrame, at_s: int) -> pl.DataFrame:
 def derive(rows: pl.DataFrame) -> pl.DataFrame:
     """Add the per-minute and share measures the categories use. `rows` needs player_features columns,
     deaths (and kills) and duration_s, and optionally player_extra and final_stats columns."""
+    from .features import with_lane_souls_10
+
+    rows = with_lane_souls_10(rows)
     mins = pl.col("duration_s").cast(pl.Float64) / 60
     out = rows.with_columns(
         deaths_per_10=pl.col("deaths").cast(pl.Float64) / (mins / 10),

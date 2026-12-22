@@ -164,7 +164,7 @@ function card(Plot, m, names, levelTier, width) {
 
 // ------------------------------------------------------------------ hero pool
 const POOL = [["player_damage_per_min", "Hero damage"], ["boss_damage_per_min", "Objective damage"],
-  ["net_worth_per_min", "Souls/min"], ["last_hits", "Last hits"], ["deaths", "Deaths"]];
+  ["net_worth_per_min", "Souls/min"], ["denies", "Denies"], ["deaths", "Deaths"]];
 
 function poolWindow(meta, pool, names, heroFilter) {
   const tier = names[pool.tier] ?? `tier ${pool.tier}`;

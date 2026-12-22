@@ -119,7 +119,7 @@ export function gradeExplainer() {
     ["Fighting", "39%", "hero damage plus healing and barriers on allies per minute, kills per 10 minutes, kill participation, team fights you were in, bullets landed on heroes per minute, headshot rate"],
     ["Farming", "23%", "souls per minute, souls at 20:00, permanent power-ups"],
     ["Objectives", "15%", "objective damage per minute, being there when your team took a structure, being at the mid-boss when your team took it"],
-    ["Laning", "14%", "souls at 10:00, souls against your lane opponents at 10:00, last hits and denies by 10:00, deaths before 10:00"],
+    ["Laning", "14%", "souls at 10:00, souls against your lane opponents at 10:00, trooper souls and denies by 10:00, deaths before 10:00"],
     ["Staying alive", "9%", "deaths per 10 minutes, share of the game spent dead (late deaths count more: respawns grow from about 8 s to 85 s), souls held unspent"],
   ];
   return h("section", { class: "gr-explain", id: "grades" },

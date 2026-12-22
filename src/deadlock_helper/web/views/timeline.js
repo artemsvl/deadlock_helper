@@ -9,7 +9,7 @@ import { api, clock, cssVar, h, heroName, itemIcon, abilityIcon, loadPlot, plotS
 const PALETTE = ["#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23", "#9887ef"];
 const OTHER = "#8a8578";  // folded "other", deliberately grey
 const SOUL_GROUPS = [
-  ["lasthits", "Trooper last hits"], ["orbs", "Trooper orbs"], ["jungle", "Jungle camps"], ["crates", "Crates and breakables"],
+  ["troopers", "Lane troopers"], ["jungle", "Jungle camps"], ["crates", "Crates and breakables"],
   ["objectives", "Objectives"], ["heroes", "Kills and assists"], ["other", "Denies and other"],
 ];
 const SOUL_COLOR = Object.fromEntries(SOUL_GROUPS.map(([k], i) => [k, PALETTE[i]]));
@@ -236,12 +236,15 @@ function netWorthSection(d, Plot, meta, r, level, top, end) {
 }
 
 // souls per minute in each stretch by source, with your level's and top players' totals; then the gap table
+const mergeTroopers = (pts) => pts?.map((p) => ({ ...p, troopers: p.troopers ?? ((p.lasthits ?? 0) + (p.orbs ?? 0)) }));
+
 function soulsSection(d, Plot, r, level, top, end) {
   const keys = SOUL_GROUPS.map(([k]) => k);
   const label = Object.fromEntries(SOUL_GROUPS);
-  const bars = stacked(rates(d.souls, keys), keys);
+  const yours = mergeTroopers(d.souls), lvlPts = mergeTroopers(level), topPts = mergeTroopers(top);
+  const bars = stacked(rates(yours, keys), keys);
   const benchLine = (pts) => pts ? rates(pts.filter((p) => p.t <= end), ["all"], (p) => total(p)) : [];
-  const lvl = benchLine(level), tp = benchLine(top);
+  const lvl = benchLine(lvlPts), tp = benchLine(topPts);
   const yMax = Math.max(...bars.map((b) => b.y2), ...lvl.map((x) => x.rate), ...tp.map((x) => x.rate)) * 1.08;
 
   const chart = Plot.plot({
@@ -253,20 +256,20 @@ function soulsSection(d, Plot, r, level, top, end) {
       Plot.link(tp, { x1: (b) => M(b.t0), x2: (b) => M(b.t1), y1: "rate", y2: "rate", stroke: TOP, strokeWidth: 2.5, strokeDasharray: "2 3" }),
       Plot.tip(bars, Plot.pointer({ x: (b) => M((b.t0 + b.t1) / 2), y: (b) => (b.y1 + b.y2) / 2, title: (b) =>
         `${clock(b.t0)}–${clock(b.t1)}\n${label[b.key]}: ${Math.round(b.rate)} per min\nall sources: ${Math.round(b.sum)} per min` +
-        (at(level, total, b.t1) != null && at(level, total, b.t0) != null && b.t1 > b.t0
-          ? `\nyour level: ${Math.round((at(level, total, b.t1) - at(level, total, b.t0)) / ((b.t1 - b.t0) / 60))} per min` : "") })),
+        (at(lvlPts, total, b.t1) != null && at(lvlPts, total, b.t0) != null && b.t1 > b.t0
+          ? `\nyour level: ${Math.round((at(lvlPts, total, b.t1) - at(lvlPts, total, b.t0)) / ((b.t1 - b.t0) / 60))} per min` : "") })),
     ],
   });
   return section("Souls by source", "souls per minute in each stretch between samples",
-    legend([...SOUL_GROUPS.map(([k, l]) => [l, SOUL_COLOR[k]]), level ? ["Your level, all sources", LEVEL, "dashed"] : null,
-      top ? ["Top players, all sources", TOP, "dotted"] : null].filter(Boolean)),
+    legend([...SOUL_GROUPS.map(([k, l]) => [l, SOUL_COLOR[k]]), lvlPts ? ["Your level, all sources", LEVEL, "dashed"] : null,
+      topPts ? ["Top players, all sources", TOP, "dotted"] : null].filter(Boolean)),
     finish(chart, "Souls per minute by source in each stretch of the game"), contextNote(d),
-    gapTable(d, level, top, end));
+    gapTable({ ...d, souls: yours }, lvlPts, topPts, end));
 }
 
 // cumulative souls by source at 10/20/30 min: you, and the difference from your level and from top players
 function gapTable(d, level, top, end) {
-  const cps = CHECKPOINTS.filter((T) => T <= end && at(d.souls, "lasthits", T) != null);
+  const cps = CHECKPOINTS.filter((T) => T <= end && at(d.souls, "troopers", T) != null);
   if (!cps.length) return null;
   const rows = [...SOUL_GROUPS, ["__total", "All sources"]];
   const val = (pts, k, T) => pts ? at(pts, k === "__total" ? total : k, T) : null;

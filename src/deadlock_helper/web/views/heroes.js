@@ -232,7 +232,7 @@ export async function renderHero(view, heroId, params) {
   }, "Chart");
   const movement = h("section", {},
     h("p", { class: "lede" }, `Share of each game minute across ${d.games} games. "What" sorts each second into fighting, farming, `,
-      "pushing, moving or idle; \"in lane, no fight\" is time in a lane between fights and last hits."),
+      "pushing, moving or idle; \"in lane, no fight\" is time in a lane between fights and waves."),
     h("div", { style: { margin: "0.4rem 0 0.8rem" } }, viewToggle),
     holder);
 
@@ -534,7 +534,7 @@ function buildsSection(heroId, meta, heroNameText) {
 
 // ------------------------------------------------------------------ lane matchups
 const LANE_COMPARE = {
-  last_hits_10: ["Last hits by 10:00", "count"], deaths_0_10: ["Deaths before 10:00", "count"],
+  lane_souls_10: ["Trooper souls by 10:00", "souls"], deaths_0_10: ["Deaths before 10:00", "count"],
   jungle_0_10: ["Time in jungle, 0–10 min", "pct"], left_lane_s: ["Left lane at", "time"], hero_damage_per_min: ["Hero damage per minute", "num"],
 };
 

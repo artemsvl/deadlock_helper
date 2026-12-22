@@ -214,7 +214,7 @@ def _lane_extraction_summary(reviews: list[dict[str, Any]]) -> dict[str, Any] | 
         return None
     scalar_keys = (
         "baseline", "actual", "ground_melee", "floating", "extraction", "duo_extraction", "vs_opp",
-        "loss_dead", "loss_away", "loss_too_far", "share_shift", "loss_deny", "opp_denies",
+        "loss_dead", "loss_base", "loss_away", "loss_too_far", "share_shift", "loss_deny", "opp_denies",
         "my_denies", "predicted", "residual", "ground_gap_lb", "melee_lb",
     )
     med: dict[str, float | None] = {}

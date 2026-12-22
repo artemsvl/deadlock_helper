@@ -549,7 +549,9 @@ def economy(feats: dict[str, Any], ref: dict | None, peer_ref: dict | None, tier
 _TROOPER_SHARE = {0: 0.0, 1: 1.00, 2: 0.54, 3: 0.36, 4: 0.25, 5: 0.20, 6: 0.16}
 _LANE_END_S = 540
 _LANE_CORRIDOR_U = 1650.0  # ~42 m in Source units (trooper drop range)
-_WAVE_RANGE_U = 2100.0     # ~42 m + wave spread around inferred wave front
+_WAVE_RANGE_U = 2800.0     # ~42 m drop range + ranged-shooter offset around the combat_type==2 hero centroid
+_DEATH_RETURN_CAP_S = 35   # max seconds of post-death base + zipline travel back to wave
+_BASE_RETURN_CAP_S = 30    # max seconds of voluntary base-recall zipline travel back to wave
 
 
 def lane_extraction(tables: dict[str, pl.DataFrame], geom: MapGeometry | None, slot: int) -> dict[str, Any] | None:
@@ -582,6 +584,7 @@ def lane_extraction(tables: dict[str, pl.DataFrame], geom: MapGeometry | None, s
     near_idx, near_dist = geom.nearest_lane(x_np, y_np)
     p_win = p_win.with_columns(
         near_lane=pl.Series("near_lane", np.where((near_dist <= _LANE_CORRIDOR_U) & (np.abs(y_np) < 7500), near_idx, -1), dtype=pl.Int8),
+        in_base=pl.Series("in_base", np.abs(y_np) >= 7500),
     )
 
     wave_xy: dict[int, tuple[np.ndarray, np.ndarray]] = {}
@@ -601,16 +604,14 @@ def lane_extraction(tables: dict[str, pl.DataFrame], geom: MapGeometry | None, s
         ps = p_win.filter(pl.col("player_slot") == s).sort("t")
         if ps.height != len(ts_grid):
             continue
-        health, nl = ps["health"].to_numpy(), ps["near_lane"].to_numpy()
+        health, nl, in_base = ps["health"].to_numpy(), ps["near_lane"].to_numpy(), ps["in_base"].to_numpy()
         px, py = ps["x"].to_numpy(), ps["y"].to_numpy()
         in_wave = np.full(len(ts_grid), -1, dtype=np.int8)
-        too_far = np.zeros(len(ts_grid), dtype=bool)
         for li, (wx, wy) in wave_xy.items():
             msk = (health > 0) & (nl == li)
             d = np.hypot(px - wx, py - wy)
             in_wave[msk & (d <= _WAVE_RANGE_U)] = li
-            too_far[msk & (d > _WAVE_RANGE_U)] = True
-        slot_arrs[s] = {"health": health, "nl": nl, "in_wave": in_wave, "too_far": too_far}
+        slot_arrs[s] = {"health": health, "nl": nl, "in_base": in_base, "in_wave": in_wave}
 
     if slot not in slot_arrs:
         return None
@@ -653,10 +654,41 @@ def lane_extraction(tables: dict[str, pl.DataFrame], geom: MapGeometry | None, s
         partner_tot = float((psn.get("gold_lane_creep") or 0) + (psn.get("gold_lane_creep_orbs") or 0))
         duo_extraction = (actual + partner_tot) / (2.0 * baseline)
 
-    loss_dead = float(full_duo_s[a["health"] == 0].sum())
-    loss_away = float(full_duo_s[(a["health"] > 0) & (a["nl"] < 0)].sum())
-    loss_too_far = float(full_duo_s[a["too_far"]].sum())
-    present = a["in_wave"] >= 0
+    # Partition every non-in-wave second into:
+    #   0: dead + post-death base/zipline return (stops on reaching wave or detouring into jungle)
+    #   1: voluntary base recall + zipline return
+    #   2: off lane (jungle / roam outside base)
+    #   3: in lane, far from wave (excluding death/base return)
+    health, nl, in_base, in_wave = a["health"], a["nl"], a["in_base"], a["in_wave"]
+    bucket = np.full(len(ts_grid), -1, dtype=np.int8)
+    ret_death = False
+    ret_base = False
+    death_ret_s = 0
+    base_ret_s = 0
+    for i in range(len(ts_grid)):
+        if health[i] == 0:
+            bucket[i] = 0
+            ret_death, ret_base, death_ret_s = True, False, 0
+        elif in_wave[i] >= 0:
+            ret_death = ret_base = False
+        elif ret_death and death_ret_s < _DEATH_RETURN_CAP_S and (in_base[i] or nl[i] >= 0):
+            death_ret_s += 1
+            bucket[i] = 0
+        elif in_base[i]:
+            ret_death, ret_base, base_ret_s = False, True, 0
+            bucket[i] = 1
+        elif ret_base and base_ret_s < _BASE_RETURN_CAP_S and nl[i] >= 0:
+            base_ret_s += 1
+            bucket[i] = 1
+        else:
+            ret_death = ret_base = False
+            bucket[i] = 2 if nl[i] < 0 else 3
+
+    loss_dead = float(full_duo_s[bucket == 0].sum())
+    loss_base = float(full_duo_s[bucket == 1].sum())
+    loss_away = float(full_duo_s[bucket == 2].sum())
+    loss_too_far = float(full_duo_s[bucket == 3].sum())
+    present = in_wave >= 0
     share_shift = float((exp_s[present] - full_duo_s[present]).sum())
     predicted = float(exp_s.sum()) - loss_deny
     residual = actual - predicted
@@ -671,6 +703,7 @@ def lane_extraction(tables: dict[str, pl.DataFrame], geom: MapGeometry | None, s
         "duo_extraction": duo_extraction,
         "vs_opp": round(vs_opp) if vs_opp is not None else None,
         "loss_dead": round(loss_dead),
+        "loss_base": round(loss_base),
         "loss_away": round(loss_away),
         "loss_too_far": round(loss_too_far),
         "share_shift": round(share_shift),

@@ -252,10 +252,11 @@ def test_lane_extraction_waterfall(tables, geom):
     assert 0 < le["extraction"] < 2 and le["duo_extraction"] is not None
     # Waterfall steps add up to actual within rounding
     reconstructed = (
-        le["baseline"] - le["loss_dead"] - le["loss_away"] - le["loss_too_far"]
+        le["baseline"] - le["loss_dead"] - le["loss_base"] - le["loss_away"] - le["loss_too_far"]
         + le["share_shift"] - le["loss_deny"] + le["residual"]
     )
     assert abs(reconstructed - le["actual"]) <= 3
+    assert le["loss_base"] >= 0
     # Lower bounds are mutually exclusive and non-negative
     assert le["ground_gap_lb"] >= 0 and le["melee_lb"] >= 0
     assert not (le["ground_gap_lb"] > 0 and le["melee_lb"] > 0)

@@ -97,9 +97,10 @@ export function laneExtractionWindow(le, { account = null, meta = null, title = 
   const wf = multi && le.means ? le.means : le;
 
   const steps = [
-    { label: "Dead", val: -(wf.loss_dead ?? 0), color: "#c9564e", tip: "Waves that died while you were dead (health = 0)." },
-    { label: "Off lane (base / jungle / roam)", val: -(wf.loss_away ?? 0), color: "#d07a12", tip: "Alive outside the lane corridor (>42 m from zipline or in base)." },
-    { label: "In lane, >42 m from wave", val: -(wf.loss_too_far ?? 0), color: "#7b84b8", tip: "Inside the lane corridor, but >42 m from the inferred wave front (zoned back, riding zipline, or passive under Guardian)." },
+    { label: "Dead & zip back", val: -(wf.loss_dead ?? 0), color: "#c9564e", tip: "Respawn timer plus base exit and zipline ride back to the wave (stops once you reach wave range or detour into jungle)." },
+    { label: "Base recall & zip", val: -(wf.loss_base ?? 0), color: "#b86c36", tip: "Voluntary trip to base while alive (heal/shop) plus the zipline ride back to the wave." },
+    { label: "Off lane (jungle / roam)", val: -(wf.loss_away ?? 0), color: "#d07a12", tip: "Alive outside the lane corridor (>42 m from zipline), excluding base recalls and post-death returns." },
+    { label: "In lane, far from wave", val: -(wf.loss_too_far ?? 0), color: "#7b84b8", tip: "Inside the lane corridor, but far from the active wave front (zoned back or passive under Guardian; excludes death/base zipline returns)." },
     { label: "Share shift (solo / 3+ allies)", val: wf.share_shift ?? 0, color: (wf.share_shift ?? 0) >= 0 ? "#4a9e5c" : "#c9564e", tip: "Positive when your lane partner was away (100% solo share instead of 54%); negative when 3+ allies crowded the lane." },
     { label: "Denied by lane opponents", val: -(wf.loss_deny ?? 0), color: "#b8405e", tip: "Estimated floating-orb souls stolen by your laning_lane opponents (their gold_denied split per player)." },
     { label: "Residual (orbs / wave timing)", val: wf.residual ?? 0, color: "#6f7c78", tip: "Unexplained gap: expired ground orbs, leaving between discrete 30 s waves, wave boundary timing, or comeback bonus." },
@@ -138,7 +139,7 @@ export function laneExtractionWindow(le, { account = null, meta = null, title = 
     h("div", { class: "table-scroll ov-panel", style: { marginTop: "0.6rem" } },
       h("table", { class: "ov-table le-table" },
         h("thead", {}, h("tr", {},
-          ["Game", "W/L", "Lane 9:00", "Extr", "vs Opp", "~Dead", "~Off-lane", "~Too far", "~Share", "~Denied", "Ground gap"].map((c, i) =>
+          ["Game", "W/L", "Lane 9:00", "Extr", "vs Opp", "~Dead+zip", "~Base", "~Off-lane", "~Far", "~Share", "~Denied", "Ground gap"].map((c, i) =>
             h("th", { class: i >= 2 ? "num" : null }, c)))),
         h("tbody", {}, le.per_game.map((g) => {
           const href = account != null ? `#/review/${g.match_id}/${account}` : null;
@@ -153,6 +154,7 @@ export function laneExtractionWindow(le, { account = null, meta = null, title = 
             h("td", { class: `num${g.extraction < 0.85 ? " le-neg" : g.extraction >= 0.98 ? " le-pos" : ""}` }, pct(g.extraction)),
             h("td", { class: `num${(g.vs_opp ?? 0) < -150 ? " le-neg" : (g.vs_opp ?? 0) > 150 ? " le-pos" : ""}` }, signed(g.vs_opp)),
             h("td", { class: "num muted" }, approxSigned(-(g.loss_dead ?? 0), "")),
+            h("td", { class: "num muted" }, approxSigned(-(g.loss_base ?? 0), "")),
             h("td", { class: "num muted" }, approxSigned(-(g.loss_away ?? 0), "")),
             h("td", { class: "num muted" }, approxSigned(-(g.loss_too_far ?? 0), "")),
             h("td", { class: `num${g.share_shift > 15 ? " le-pos" : g.share_shift < -15 ? " le-neg" : " muted"}` }, approxSigned(g.share_shift, "")),

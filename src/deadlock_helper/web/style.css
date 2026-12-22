@@ -1043,7 +1043,26 @@ select, input[type="search"], input[type="password"], input[type="number"] { bor
 .eco-fact { display: grid; gap: 0.1rem; font-size: var(--fs-xs); color: var(--bone-3); }
 .eco-fact b { font-family: var(--font-display); font-size: 1.3rem; color: var(--bone); }
 .eco-fact b.behind { color: #ff9a77; }
+.eco-fact b.ahead { color: #7cd493; }
 @media (max-width: 560px) { .eco-row { grid-template-columns: 5.5rem 3rem minmax(0, 1fr); } }
+
+/* 0–9:00 lane soul extraction waterfall */
+.le-wf { display: grid; gap: 0.45rem; }
+.le-row { display: grid; grid-template-columns: 16.5rem 4.8rem minmax(0, 1fr); gap: 0.7rem; align-items: center; font-size: var(--fs-s); }
+.le-row.bold { padding-top: 0.25rem; }
+.le-row.bold .le-name { color: var(--bone); font-weight: 600; }
+.le-row.bold .le-val { color: var(--gold); font-weight: 700; }
+.le-name { color: var(--bone-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.le-val { font-family: var(--font-display); text-align: right; font-variant-numeric: tabular-nums; color: var(--bone-2); }
+.le-pos { color: #7cd493 !important; }
+.le-neg { color: #ff9a77 !important; }
+.le-track { position: relative; height: 18px; background: rgba(255, 255, 255, 0.04); border-radius: 3px; overflow: hidden; }
+.le-bar { position: absolute; top: 0; bottom: 0; border-radius: 3px; }
+.le-games { margin-top: 1.2rem; padding-top: 0.9rem; border-top: 1px solid var(--rule); }
+.le-games summary { cursor: pointer; font-size: var(--fs-s); color: var(--bone-2); font-weight: 600; }
+.le-table { font-size: var(--fs-xs); }
+.le-table td, .le-table th { padding: 0.45rem 0.55rem; white-space: nowrap; }
+@media (max-width: 720px) { .le-row { grid-template-columns: 10.5rem 3.6rem minmax(0, 1fr); } }
 
 /* replay timeline events */
 .tl-events { position: relative; height: 16px; margin-bottom: 4px; }

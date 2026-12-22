@@ -1,7 +1,7 @@
 // Home: your recent games, what keeps happening across them, and a training plan.
 import { api, claudeBlock, clock, fmtValue, getMe, getMeta, h, heroName, heroVars, nameArt, ordinal, parseAccount, post, setStoredAccount, soulsTag, stamp, storedAccount, tabs, track } from "../ui.js";
 import { renderBadges } from "./badges.js";
-import { economyWindow } from "./economy.js";
+import { economyWindow, laneExtractionWindow } from "./economy.js";
 import { renderHeatmap } from "./heatmap.js";
 import { renderLadder } from "./ladder.js";
 import { gradeBadge } from "./grades.js";
@@ -312,13 +312,15 @@ function patternsView(p, account, q, meta) {
       footer: "Written by Claude from your numbers.",
     }));
   const econ = economyWindow(p.economy, { tierName });
+  const laneEx = laneExtractionWindow(p.lane_extraction, { account, meta });
   return {
     focus,
     profile: skillProfile(p),
     plan,
     // the folded groups below the first screen (see the overview layout in renderMe)
     habits: [h("section", { class: "section ov-section" }, heading, partial, h("div", { class: "cards" }, issues, strengths),
-      econ ? h("div", { style: { marginTop: "2.2rem" } }, econ) : null), deathsBlock(p, meta), steadiness(p)].filter(Boolean),
+      econ ? h("div", { style: { marginTop: "2.2rem" } }, econ) : null,
+      laneEx ? h("div", { style: { marginTop: "1.6rem" } }, laneEx) : null), deathsBlock(p, meta), steadiness(p)].filter(Boolean),
     heroes: [matchups(meta, p), skippedItems(meta, p)].filter(Boolean),
     sessions: [winLoss(p)].filter(Boolean),
   };

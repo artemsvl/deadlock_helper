@@ -1,5 +1,5 @@
 // Match review: your game vs leaderboard players on the same hero and playstyle.
-import { economyWindow } from "./economy.js";
+import { economyWindow, laneExtractionWindow } from "./economy.js";
 import { postGame } from "./postgame.js";
 import { soulsPane } from "./timeline.js";
 import { shootingPane } from "./shooting.js";
@@ -81,7 +81,8 @@ function summaryPane(r, meta, matchId, accountId) {
       `Lane opponents at 10:00: ${r.lobby.lane_opponents.map((o) => `${o.hero} ${souls(o.nw_10)}`).join(", ")}; you ${souls(byKey.nw_10?.value)}.`) : null) : null;
 
   const econ = economyWindow(r.economy, { tierName, title: "Souls you earned by 10:00, by source",
-    note: "Trooper souls come in two parts: the last hit, then an orb you have to shoot before the enemy denies it." });
+    note: "Trooper souls split 50/50 into ground orbs and floating orbs (or 100% instant on melee kills / Mina's Rake)." });
+  const laneEx = laneExtractionWindow(r.lane_extraction);
   const mvp = r.story?.mvp ?? null;
   const cards = findingCards(r.story, matchId, r.player.slot, r.player.account_id);
   const grade = gradeCard(meta, r.grade, r.lobby_grades, { gameMvp: mvp ? (mvp[String(r.player.slot)] ?? 0) : null, mvpBySlot: mvp });
@@ -93,7 +94,9 @@ function summaryPane(r, meta, matchId, accountId) {
     postGame(meta, matchId, r.player.slot, { parts: ["head", "chart"], title: "How the game went", note: "Your team's soul lead and team fights" }),
     winChance(matchId, accountId, r.player.slot),
     cards, context,
-    h("div", { class: "rv-pair" }, gapList, lobby), econ ? h("div", { style: { marginTop: "1.6rem" } }, econ) : null,
+    h("div", { class: "rv-pair" }, gapList, lobby),
+    econ ? h("div", { style: { marginTop: "1.6rem" } }, econ) : null,
+    laneEx ? h("div", { style: { marginTop: "1.6rem" } }, laneEx) : null,
     written ? h("div", { style: { marginTop: "1.6rem" } }, written) : null);  // the optional Claude rewrite, last
 }
 

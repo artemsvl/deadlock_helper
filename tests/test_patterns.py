@@ -36,3 +36,28 @@ def test_summarize_finds_recurring_gaps_and_strengths():
 
 def test_summarize_empty():
     assert summarize([])["games"] == 0
+
+
+def test_summarize_lane_extraction():
+    r1 = _review(1, 0.5, 0.5, False)
+    r2 = _review(2, 0.5, 0.5, False)
+    r1["lane_extraction"] = {
+        "window_s": 540, "baseline": 3947, "actual": 3200, "ground_melee": 1500, "floating": 1700,
+        "extraction": 3200 / 3947, "duo_extraction": 0.85, "vs_opp": -400,
+        "loss_dead": 100, "loss_away": 200, "loss_too_far": 400, "share_shift": 100,
+        "loss_deny": 150, "opp_denies": 5, "my_denies": 1, "predicted": 3197, "residual": 3,
+        "ground_gap_lb": 350, "melee_lb": 0,
+    }
+    r2["lane_extraction"] = {
+        "window_s": 540, "baseline": 3947, "actual": 3800, "ground_melee": 2100, "floating": 1700,
+        "extraction": 3800 / 3947, "duo_extraction": 0.95, "vs_opp": 200,
+        "loss_dead": 0, "loss_away": 50, "loss_too_far": 150, "share_shift": 200,
+        "loss_deny": 50, "opp_denies": 2, "my_denies": 3, "predicted": 3897, "residual": -97,
+        "ground_gap_lb": 0, "melee_lb": 350,
+    }
+    le = summarize([r1, r2])["lane_extraction"]
+    assert le["games"] == 2 and len(le["per_game"]) == 2
+    assert le["actual"] == 3500.0 and le["vs_opp"] == -100.0
+    m = le["means"]
+    reconstructed = m["baseline"] - m["loss_dead"] - m["loss_away"] - m["loss_too_far"] + m["share_shift"] - m["loss_deny"] + m["residual"]
+    assert abs(reconstructed - m["actual"]) < 1e-6

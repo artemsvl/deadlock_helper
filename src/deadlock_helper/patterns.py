@@ -79,7 +79,8 @@ def save_review(paths: Paths, match_id: int, account_id: int, version: str, revi
 def summarize(reviews: list[dict[str, Any]]) -> dict[str, Any]:
     """Aggregate per-match reviews (newest first) into recurring gaps, strengths and trends."""
     n = len(reviews)
-    out: dict[str, Any] = {"economy": _economy_summary(reviews), "games": n, "enough": n >= MIN_GAMES,
+    out: dict[str, Any] = {"economy": _economy_summary(reviews), "lane_extraction": _lane_extraction_summary(reviews),
+                           "games": n, "enough": n >= MIN_GAMES,
                            "next_tier": next((r.get("next_tier") for r in reviews if r.get("next_tier")), None)}
     if not n:
         return out
@@ -204,3 +205,38 @@ def _economy_summary(reviews: list[dict[str, Any]]) -> dict[str, Any] | None:
         keys = [k for k in vals[0] if k != "games"]
         out[who] = {k: (float(np.median(v)) if (v := [x[k] for x in vals if x.get(k) is not None]) else None) for k in keys}
     return out
+
+
+def _lane_extraction_summary(reviews: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Medians, additive waterfall means, and per-game rows for 0–9:00 lane soul extraction."""
+    items = [(r, r["lane_extraction"]) for r in reviews if r.get("lane_extraction")]
+    if not items:
+        return None
+    scalar_keys = (
+        "baseline", "actual", "ground_melee", "floating", "extraction", "duo_extraction", "vs_opp",
+        "loss_dead", "loss_away", "loss_too_far", "share_shift", "loss_deny", "opp_denies",
+        "my_denies", "predicted", "residual", "ground_gap_lb", "melee_lb",
+    )
+    med: dict[str, float | None] = {}
+    mean: dict[str, float | None] = {}
+    for k in scalar_keys:
+        vals = [le[k] for _, le in items if le.get(k) is not None]
+        med[k] = float(np.median(vals)) if vals else None
+        mean[k] = float(np.mean(vals)) if vals else None
+    per_game = [
+        {
+            "match_id": r["match"]["match_id"],
+            "start_time": r["match"].get("start_time"),
+            "hero_id": r["player"]["hero_id"],
+            "won": bool(r["match"].get("won")),
+            **le,
+        }
+        for r, le in items
+    ]
+    return {
+        "games": len(items),
+        "window_s": items[0][1].get("window_s", 540),
+        **med,
+        "means": mean,
+        "per_game": per_game,
+    }

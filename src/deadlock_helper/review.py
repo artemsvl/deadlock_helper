@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+import numpy as np
 import polars as pl
 
 from . import sketch
@@ -232,6 +233,7 @@ def build_review(
         "grade": grade,
         "lobby_grades": lobby_grades,
         "economy": economy(feats, ref, peer_ref, tier_ref),
+        "lane_extraction": lane_extraction(tables, geom, slot),
         "style": _style_summary(style, hs, assets) if style else None,
         "comparisons": comparisons,
         "improve": [c["key"] for c in improve],
@@ -529,6 +531,148 @@ def economy(feats: dict[str, Any], ref: dict | None, peer_ref: dict | None, tier
     if you is None:
         return None
     return {"you": you, "top": (ref or {}).get("eco"), "level": (peer_ref or {}).get("eco"), "tier": (tier_ref or {}).get("eco")}
+
+
+# ---------------------------------------------------------------- lane soul extraction waterfall (0–9:00)
+# Trooper bounty is 100 + 2/min, 4 troopers every 30 s, split 1 / 0.54 / 0.36 / 0.25 / 0.20 / 0.16
+# across 1..6 nearby allies. Uses the exact 9:00 (540 s) stat snapshot so there is zero interpolation
+# error and no 9:00–12:00 lane-collapse bleed.
+_TROOPER_SHARE = {0: 0.0, 1: 1.00, 2: 0.54, 3: 0.36, 4: 0.25, 5: 0.20, 6: 0.16}
+_LANE_END_S = 540
+_LANE_CORRIDOR_U = 1650.0  # ~42 m in Source units (trooper drop range)
+_WAVE_RANGE_U = 2100.0     # ~42 m + wave spread around inferred wave front
+
+
+def lane_extraction(tables: dict[str, pl.DataFrame], geom: MapGeometry | None, slot: int) -> dict[str, Any] | None:
+    """0–9:00 lane trooper soul extraction and additive deficit waterfall for `slot`."""
+    pos = tables.get("positions")
+    stats = tables.get("stats")
+    players_df = tables.get("players")
+    if geom is None or pos is None or pos.is_empty() or stats is None or stats.is_empty() or players_df is None or players_df.is_empty():
+        return None
+
+    snap = stats.filter(pl.col("time_s") == _LANE_END_S)
+    if snap.is_empty():
+        return None
+    by_slot = {int(r["player_slot"]): r for r in snap.iter_rows(named=True)}
+    if slot not in by_slot:
+        return None
+
+    players = {int(r["player_slot"]): r for r in players_df.iter_rows(named=True)}
+    me = players.get(slot)
+    if not me or not me.get("laning_lane"):
+        return None
+    team, lane_name = me["team"], me["laning_lane"]
+    slot_team = {s: r["team"] for s, r in players.items()}
+
+    ts_grid = np.arange(30, _LANE_END_S)
+    p_win = pos.filter((pl.col("t") >= 30) & (pl.col("t") < _LANE_END_S))
+    if p_win.is_empty():
+        return None
+    x_np, y_np = p_win["x"].to_numpy(), p_win["y"].to_numpy()
+    near_idx, near_dist = geom.nearest_lane(x_np, y_np)
+    p_win = p_win.with_columns(
+        near_lane=pl.Series("near_lane", np.where((near_dist <= _LANE_CORRIDOR_U) & (np.abs(y_np) < 7500), near_idx, -1), dtype=pl.Int8),
+    )
+
+    wave_xy: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+    for li in range(len(geom.lane_names)):
+        c2 = p_win.filter((pl.col("health") > 0) & (pl.col("near_lane") == li) & (pl.col("combat_type") == 2))
+        if c2.height < 10:
+            c2 = p_win.filter((pl.col("health") > 0) & (pl.col("near_lane") == li))
+        agg = c2.group_by("t").agg(wx=pl.col("x").mean(), wy=pl.col("y").mean()).sort("t")
+        if agg.height:
+            wave_xy[li] = (
+                np.interp(ts_grid, agg["t"].to_numpy(), agg["wx"].to_numpy()),
+                np.interp(ts_grid, agg["t"].to_numpy(), agg["wy"].to_numpy()),
+            )
+
+    slot_arrs: dict[int, dict[str, np.ndarray]] = {}
+    for s in players:
+        ps = p_win.filter(pl.col("player_slot") == s).sort("t")
+        if ps.height != len(ts_grid):
+            continue
+        health, nl = ps["health"].to_numpy(), ps["near_lane"].to_numpy()
+        px, py = ps["x"].to_numpy(), ps["y"].to_numpy()
+        in_wave = np.full(len(ts_grid), -1, dtype=np.int8)
+        too_far = np.zeros(len(ts_grid), dtype=bool)
+        for li, (wx, wy) in wave_xy.items():
+            msk = (health > 0) & (nl == li)
+            d = np.hypot(px - wx, py - wy)
+            in_wave[msk & (d <= _WAVE_RANGE_U)] = li
+            too_far[msk & (d > _WAVE_RANGE_U)] = True
+        slot_arrs[s] = {"health": health, "nl": nl, "in_wave": in_wave, "too_far": too_far}
+
+    if slot not in slot_arrs:
+        return None
+
+    team_lane_cnt = {(tm, li): np.zeros(len(ts_grid), dtype=np.int32) for tm in (0, 1) for li in range(len(geom.lane_names))}
+    for s, a in slot_arrs.items():
+        for li in range(len(geom.lane_names)):
+            team_lane_cnt[(slot_team[s], li)] += (a["in_wave"] == li)
+
+    bounty_per_s = (4.0 / 30.0) * (100.0 + 2.0 * (ts_grid / 60.0))
+    bounty_per_s[:10] = 0.0  # first wave arrives ~0:30 and dies ~0:40
+    full_duo_s = 0.54 * bounty_per_s
+    baseline = float(full_duo_s.sum())
+
+    a = slot_arrs[slot]
+    exp_s = np.zeros(len(ts_grid))
+    for li in range(len(geom.lane_names)):
+        msk = a["in_wave"] == li
+        if msk.any():
+            cnt = team_lane_cnt[(team, li)][msk]
+            exp_s[msk] = np.array([_TROOPER_SHARE.get(int(n), 0.16) for n in cnt]) * bounty_per_s[msk]
+
+    sn = by_slot[slot]
+    glc = float(sn.get("gold_lane_creep") or 0)
+    glco = float(sn.get("gold_lane_creep_orbs") or 0)
+    actual = glc + glco
+
+    side = [s for s, r in players.items() if r["team"] == team and r.get("laning_lane") == lane_name and s in by_slot]
+    opp = [s for s, r in players.items() if r["team"] != team and r.get("laning_lane") == lane_name and s in by_slot]
+    opp_denies = float(sum(by_slot[o].get("denies") or 0 for o in opp))
+    opp_gd = float(sum(by_slot[o].get("gold_denied") or 0 for o in opp))
+    loss_deny = opp_gd / max(1, len(opp)) if opp else 0.0
+    opp_totals = [float((by_slot[o].get("gold_lane_creep") or 0) + (by_slot[o].get("gold_lane_creep_orbs") or 0)) for o in opp]
+    vs_opp = actual - float(np.mean(opp_totals)) if opp_totals else None
+
+    partners = [s for s in side if s != slot]
+    duo_extraction = None
+    if len(partners) == 1:
+        psn = by_slot[partners[0]]
+        partner_tot = float((psn.get("gold_lane_creep") or 0) + (psn.get("gold_lane_creep_orbs") or 0))
+        duo_extraction = (actual + partner_tot) / (2.0 * baseline)
+
+    loss_dead = float(full_duo_s[a["health"] == 0].sum())
+    loss_away = float(full_duo_s[(a["health"] > 0) & (a["nl"] < 0)].sum())
+    loss_too_far = float(full_duo_s[a["too_far"]].sum())
+    present = a["in_wave"] >= 0
+    share_shift = float((exp_s[present] - full_duo_s[present]).sum())
+    predicted = float(exp_s.sum()) - loss_deny
+    residual = actual - predicted
+
+    return {
+        "window_s": _LANE_END_S,
+        "baseline": round(baseline),
+        "actual": round(actual),
+        "ground_melee": round(glc),
+        "floating": round(glco),
+        "extraction": actual / baseline,
+        "duo_extraction": duo_extraction,
+        "vs_opp": round(vs_opp) if vs_opp is not None else None,
+        "loss_dead": round(loss_dead),
+        "loss_away": round(loss_away),
+        "loss_too_far": round(loss_too_far),
+        "share_shift": round(share_shift),
+        "loss_deny": round(loss_deny),
+        "opp_denies": round(opp_denies),
+        "my_denies": int(sn.get("denies") or 0),
+        "predicted": round(predicted),
+        "residual": round(residual),
+        "ground_gap_lb": round(max(0.0, (glco + loss_deny) - glc)),
+        "melee_lb": round(max(0.0, (glc - glco) - loss_deny)),
+    }
 
 
 # ---------------------------------------------------------------- reference summaries

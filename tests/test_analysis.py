@@ -238,3 +238,24 @@ def test_heat_puts_every_base_at_the_bottom(dataset, tables):
         # early on, players stand on their own half: after rotating, that's the bottom (y < 0) for both teams
         own_half = sum(s for ix, iy, s in h["cells"] if iy >= 28)
         assert own_half > 0.6, (team, own_half)
+
+
+def test_lane_extraction_waterfall(tables, geom):
+    """0–9:00 lane extraction computes an exact additive waterfall and safely handles missing geom."""
+    from deadlock_helper.review import lane_extraction
+
+    assert lane_extraction(tables, None, slot=2) is None
+    le = lane_extraction(tables, geom, slot=2)
+    assert le is not None
+    assert le["window_s"] == 540 and le["baseline"] > 3500
+    assert le["actual"] == le["ground_melee"] + le["floating"] and le["actual"] > 0
+    assert 0 < le["extraction"] < 2 and le["duo_extraction"] is not None
+    # Waterfall steps add up to actual within rounding
+    reconstructed = (
+        le["baseline"] - le["loss_dead"] - le["loss_away"] - le["loss_too_far"]
+        + le["share_shift"] - le["loss_deny"] + le["residual"]
+    )
+    assert abs(reconstructed - le["actual"]) <= 3
+    # Lower bounds are mutually exclusive and non-negative
+    assert le["ground_gap_lb"] >= 0 and le["melee_lb"] >= 0
+    assert not (le["ground_gap_lb"] > 0 and le["melee_lb"] > 0)

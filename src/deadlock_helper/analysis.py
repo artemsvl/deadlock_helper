@@ -438,6 +438,8 @@ class Dataset:
 
     def counters(self, hero_id: int, vs_kind: str, vs_id: int, top_only: bool, min_rate: float = 0.05) -> dict[str, Any]:
         """Item purchase rates for `hero_id` players when the enemy team has hero/item `vs_id` vs. when not."""
+        if self.players.is_empty():
+            return {"n_with": 0, "n_without": 0, "items": []}
         hp = self._players(top_only).filter(pl.col("hero_id") == hero_id).select("match_id", "player_slot", "team")
         everyone = self.players.select("match_id", "player_slot", "team", "hero_id")
         if vs_kind == "hero":
@@ -1053,11 +1055,13 @@ class Dataset:
         return self._tier_cache[key]
 
     def _load_tier(self, hero_id: int, tier: int, min_games: int) -> tuple[pl.DataFrame, str]:
+        if not self.paths.table_dir("players").exists() or not any(self.paths.table_dir("players").glob("*.parquet")):
+            return pl.DataFrame(), ""
         try:
             ranked = (scan(self.paths, "players")
                       .filter(pl.col("rank").is_not_null() & ((pl.col("rank") // 10) == tier) & pl.col("abandon_match_time_s").is_null())
                       .select("match_id", "player_slot", "hero_id").collect())
-        except pl.exceptions.ColumnNotFoundError:
+        except (pl.exceptions.ColumnNotFoundError, pl.exceptions.ComputeError, FileNotFoundError):
             return pl.DataFrame(), ""
         window = benchmark_since(self.paths)
         if window is not None:

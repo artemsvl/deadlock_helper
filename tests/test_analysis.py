@@ -238,3 +238,21 @@ def test_heat_puts_every_base_at_the_bottom(dataset, tables):
         # early on, players stand on their own half: after rotating, that's the bottom (y < 0) for both teams
         own_half = sum(s for ix, iy, s in h["cells"] if iy >= 28)
         assert own_half > 0.6, (team, own_half)
+
+
+def test_empty_dataset_guards(tmp_path, tables, geom):
+    """Bare mode (no benchmark pack or built tables) must not crash reviews, tiers, or counters."""
+    from deadlock_helper.assets import Assets
+    from deadlock_helper.review import build_review
+
+    ds = Dataset(Paths(tmp_path))
+    assert ds.tiers_with_data() == []
+    tier_df, tier_scope = ds.tier_reference(1, 5)
+    assert tier_df.is_empty() and tier_scope == ""
+    assert ds.counters(1, "hero", 2, top_only=False) == {"n_with": 0, "n_without": 0, "items": []}
+    # Simulate an account whose rank tier is known from the API even though no benchmark tables exist
+    ds._level_cache[1001] = 6
+    assert ds.level_summary(1001, 1) is None
+    assert ds.level_reference(1001, 1)[0].is_empty()
+    r = build_review(ds, Assets(heroes={}, items={}, map={}), geom, tables, account_id=1001)
+    assert r["match"]["match_id"] == 136836838 and r["counters"] == []

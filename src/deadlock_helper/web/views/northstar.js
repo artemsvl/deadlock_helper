@@ -1,6 +1,6 @@
 // Ranked hero North Star: compares your laning (0–9:00) and full-game numbers
 // against Ranked players on your hero(es) at a selectable target tier (default: rank + 1 or Ritualist).
-import { api, h, souls } from "../ui.js";
+import { api, h, ordinal, souls } from "../ui.js";
 
 const TIER_KEY = "dh_northstar_tier";
 
@@ -46,7 +46,7 @@ function metricRow(m, showPct) {
   const hiPos = m.p75 != null ? Math.min(100, Math.max(0, (m.p75 / maxVal) * 100)) : null;
   const cls = m.status === "below" ? "behind" : m.status === "above" ? "ahead" : "";
   const tip = m.p25 != null
-    ? `You: ${fmt(m.you, m.unit)} · Ranked middle half (p25–p75): ${fmt(m.p25, m.unit)}–${fmt(m.p75, m.unit)} · Median: ${fmt(m.target, m.unit)}${m.pct != null ? ` (${Math.round(m.pct)}th percentile)` : ""}`
+    ? `You: ${fmt(m.you, m.unit)} · Ranked middle half (p25–p75): ${fmt(m.p25, m.unit)}–${fmt(m.p75, m.unit)} · Median: ${fmt(m.target, m.unit)}${m.pct != null ? ` (${ordinal(Math.round(m.pct))} percentile)` : ""}`
     : `You: ${fmt(m.you, m.unit)} · Ranked avg: ${fmt(m.target, m.unit)}${m.std ? ` (±${fmt(m.std, m.unit)})` : ""}`;
 
   return h("div", { class: "ns-row", "data-tip": tip },
@@ -60,7 +60,7 @@ function metricRow(m, showPct) {
       h("span", { class: "ns-mark", style: { left: `${tgtPos}%` } }),
       h("span", { class: `ns-dot ${cls}`, style: { left: `${youPos}%` } })),
     h("span", { class: `ns-delta ${cls}` },
-      showPct && m.pct != null ? `${Math.round(m.pct)}th` : fmtDelta(m)));
+      showPct && m.pct != null ? ordinal(Math.round(m.pct)) : fmtDelta(m)));
 }
 
 function renderCard(slot, d, onTierChange) {
@@ -87,16 +87,17 @@ function renderCard(slot, d, onTierChange) {
     body.push(h("p", { class: "muted", style: { margin: 0 } },
       "Ranked hero benchmarks from deadlock-api.com aren't reachable right now. Try switching tier or reloading in a moment."));
   } else {
+    const targetTag = (d.heroes?.length ?? 0) === 1 ? `${d.tier_name} ${d.scope}` : `${d.tier_name} (${d.heroes?.length ?? 0} heroes, weighted)`;
     if (d.weakest?.length) {
       body.push(h("div", { class: "ns-weak" },
-        h("span", { class: "ns-weak-lbl" }, `Weakest vs. ${d.tier_name} ${d.scope}:`),
+        h("span", { class: "ns-weak-lbl" }, `Weakest vs. ${targetTag}:`),
         ...d.weakest.map((w) => h("span", { class: "ns-chip" },
           h("b", {}, w.label),
           ` ${fmt(w.you, w.unit)} vs ${fmt(w.target, w.unit)}`,
-          w.pct != null ? h("small", {}, ` (${Math.round(w.pct)}th pct)`) : h("small", {}, ` (${fmtDelta(w)})`)))));
+          w.pct != null ? h("small", {}, ` (${ordinal(Math.round(w.pct))} pct)`) : h("small", {}, ` (${fmtDelta(w)})`)))));
     } else {
       body.push(h("div", { class: "ns-weak good" },
-        h("span", { class: "ns-weak-lbl" }, `On or ahead of ${d.tier_name} ${d.scope} across every tracked measure.`)));
+        h("span", { class: "ns-weak-lbl" }, `On or ahead of ${targetTag} across every tracked measure.`)));
     }
 
     const headRow = (tgtLabel, colLabel) => h("div", { class: "ns-row ns-head" },

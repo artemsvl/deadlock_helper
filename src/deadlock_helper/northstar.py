@@ -135,6 +135,16 @@ def _combine_curve_points(pts: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _fetch_retry(path: str) -> Any:
+    for attempt in range(2):
+        try:
+            return get_json_sync(path, timeout=25)
+        except (APIError, httpx.HTTPError, ValueError):
+            if attempt == 0:
+                time.sleep(0.5)
+    return None
+
+
 def load_hero_curve(paths: Paths, hero_id: int) -> dict[int, dict[str, Any]]:
     """Exact 9:00 (540 s) ranked benchmarks for ALL tiers 1..11 for `hero_id` (1 API call, cached 24 h)."""
     f = paths.root / "cache" / "northstar" / f"curve_{hero_id}.json"
@@ -144,10 +154,7 @@ def load_hero_curve(paths: Paths, hero_id: int) -> dict[int, dict[str, Any]]:
         except (ValueError, OSError):
             pass
     qs = urlencode({"hero_ids": hero_id, "resolution": 0, "bucket": "avg_badge", "match_mode": "ranked"})
-    try:
-        raw = get_json_sync(f"/v1/analytics/player-performance-curve?{qs}", timeout=25)
-    except (APIError, httpx.HTTPError, ValueError):
-        return {}
+    raw = _fetch_retry(f"/v1/analytics/player-performance-curve?{qs}")
     if not isinstance(raw, list):
         return {}
     by_tier: dict[int, list[dict[str, Any]]] = defaultdict(list)
@@ -178,10 +185,7 @@ def load_hero_metrics(paths: Paths, hero_id: int, tier: int) -> dict[str, dict[s
         "max_average_badge": tier * 10 + 6,
         "match_mode": "ranked",
     })
-    try:
-        raw = get_json_sync(f"/v1/analytics/player-stats/metrics?{qs}", timeout=25)
-    except (APIError, httpx.HTTPError, ValueError):
-        return {}
+    raw = _fetch_retry(f"/v1/analytics/player-stats/metrics?{qs}")
     if not isinstance(raw, dict):
         return {}
     out = {k: raw[k] for k in _METRIC_KEYS if isinstance(raw.get(k), dict)}

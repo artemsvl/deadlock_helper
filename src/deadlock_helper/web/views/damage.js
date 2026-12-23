@@ -1,6 +1,6 @@
 // Exact hero & NPC damage dealt vs. taken during laning (0–9:00) and full game.
 // Used on Overview -> Habits (medians + per-game breakdown) and Game Review -> Summary.
-import { h, heroIcon, heroName, ordinal, pct, stamp } from "../ui.js";
+import { day, h, heroIcon, heroName, ordinal, pct, stamp } from "../ui.js";
 
 const fmtInt = (v) => (v == null ? "–" : Math.round(v).toLocaleString());
 const fmtSigned = (v) => {
@@ -15,7 +15,6 @@ const fmtK = (v) => {
   return v < 0 ? `−${s}` : s;
 };
 const fmtRatio = (v) => (v == null ? "–" : `${v.toFixed(2)}×`);
-const day = (unix) => new Date(unix * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 
 function barRow(label, value, maxVal, color, { muted = false, tip = null } = {}) {
   const w = maxVal > 0 && value != null ? Math.min(100, Math.max((value / maxVal) * 100, value > 0 ? 1.5 : 0)) : 0;
@@ -94,8 +93,8 @@ export function damageSummaryWindow(ds, { meta = null, account = null, title = "
             meta ? heroName(meta, g.hero_id) : `#${g.hero_id}`,
             g.start_time ? h("small", { class: "muted" }, ` ${day(g.start_time)}`) : null);
           const l = g.lane || {}, t = g.total || {};
-          const lNetCls = (l.net ?? 0) > 200 ? " le-pos" : (l.net ?? 0) < -400 ? " le-neg" : "";
-          const tNetCls = (t.net ?? 0) > 1000 ? " le-pos" : (t.net ?? 0) < -2000 ? " le-neg" : "";
+          const lNetCls = (l.net ?? 0) > 200 ? " le-pos" : (l.net ?? 0) < -200 ? " le-neg" : "";
+          const tNetCls = (t.net ?? 0) > 1000 ? " le-pos" : (t.net ?? 0) < -1000 ? " le-neg" : "";
           return h("tr", {},
             h("td", {}, href ? h("a", { href }, heroCell) : heroCell),
             h("td", {}, stamp(g.won ? "W" : "L", { won: g.won })),

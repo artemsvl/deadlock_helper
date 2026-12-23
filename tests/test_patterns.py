@@ -36,3 +36,22 @@ def test_summarize_finds_recurring_gaps_and_strengths():
 
 def test_summarize_empty():
     assert summarize([])["games"] == 0
+
+
+def test_summarize_damage_summary():
+    r1 = _review(1, 0.5, 0.5, False)
+    r2 = _review(2, 0.5, 0.5, False)
+    r1["damage_summary"] = {
+        "window_s": 540,
+        "lane": {"dealt": 1500, "taken": 2500, "net": -1000, "ratio": 0.6, "mitigated": 500, "absorbed": 0, "healing": 0, "troopers": 5000, "objectives": 0, "opp_dealt": 2200, "opp_taken": 1600, "vs_opp_dealt": -700},
+        "total": {"dealt": 12000, "taken": 20000, "net": -8000, "ratio": 0.6, "mitigated": 4000, "absorbed": 0, "healing": 500, "troopers": 20000, "neutral": 2000, "objectives": 1000, "team_dealt_share": 0.15},
+    }
+    r2["damage_summary"] = {
+        "window_s": 540,
+        "lane": {"dealt": 2500, "taken": 1500, "net": 1000, "ratio": 1.67, "mitigated": 700, "absorbed": 100, "healing": 0, "troopers": 6000, "objectives": 500, "opp_dealt": 2000, "opp_taken": 2400, "vs_opp_dealt": 500},
+        "total": {"dealt": 22000, "taken": 14000, "net": 8000, "ratio": 1.57, "mitigated": 6000, "absorbed": 200, "healing": 1000, "troopers": 24000, "neutral": 3000, "objectives": 3000, "team_dealt_share": 0.25},
+    }
+    ds = summarize([r1, r2])["damage_summary"]
+    assert ds["games"] == 2 and len(ds["per_game"]) == 2
+    assert ds["lane"]["dealt"] == 2000.0 and ds["lane"]["net"] == 0.0
+    assert ds["total"]["dealt"] == 17000.0 and ds["total"]["team_dealt_share"] == 0.2

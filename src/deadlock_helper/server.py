@@ -45,7 +45,7 @@ from .userdata import ensure_built, has_local, save_local, scan_mine
 
 WEB_DIR = Path(__file__).parent / "web"
 HISTORY_MAX_AGE_S = 180  # match history cache: short, so a just-finished game appears soon
-REVIEW_FORMAT = 32  # bump when review/playstyle logic changes so cached reviews are rebuilt
+REVIEW_FORMAT = 33  # bump when review/playstyle logic changes so cached reviews are rebuilt
 
 
 def _json(obj: Any) -> Response:

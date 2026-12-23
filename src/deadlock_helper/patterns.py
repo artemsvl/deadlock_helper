@@ -187,7 +187,49 @@ def summarize(reviews: list[dict[str, Any]]) -> dict[str, Any]:
          "gaps": len(r["improve"])}
         for r in reviews
     ]
+    out["damage_summary"] = _damage_summary(reviews)
     return out
+
+
+def _damage_summary(reviews: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Medians and per-game rows for laning (0–9:00) and full-game damage dealt/taken."""
+    items = [(r, r["damage_summary"]) for r in reviews if r.get("damage_summary") and r["damage_summary"].get("total")]
+    if not items:
+        return None
+
+    def med_block(blocks: list[dict[str, Any]], keys: tuple[str, ...]) -> dict[str, float | None] | None:
+        if not blocks:
+            return None
+        out: dict[str, float | None] = {}
+        for k in keys:
+            vals = [b[k] for b in blocks if b.get(k) is not None]
+            out[k] = float(np.median(vals)) if vals else None
+        return out
+
+    lane_keys = ("dealt", "taken", "net", "ratio", "mitigated", "absorbed", "healing", "troopers", "objectives",
+                 "opp_dealt", "opp_taken", "vs_opp_dealt")
+    tot_keys = ("dealt", "taken", "net", "ratio", "mitigated", "absorbed", "healing", "troopers", "neutral",
+                "objectives", "team_dealt_share")
+    lane_blocks = [ds["lane"] for _, ds in items if ds.get("lane")]
+    tot_blocks = [ds["total"] for _, ds in items if ds.get("total")]
+    per_game = [
+        {
+            "match_id": r["match"]["match_id"],
+            "start_time": r["match"].get("start_time"),
+            "hero_id": r["player"]["hero_id"],
+            "won": bool(r["match"].get("won")),
+            "lane": ds.get("lane"),
+            "total": ds["total"],
+        }
+        for r, ds in items
+    ]
+    return {
+        "games": len(items),
+        "window_s": items[0][1].get("window_s", 540),
+        "lane": med_block(lane_blocks, lane_keys),
+        "total": med_block(tot_blocks, tot_keys),
+        "per_game": per_game,
+    }
 
 
 def _economy_summary(reviews: list[dict[str, Any]]) -> dict[str, Any] | None:

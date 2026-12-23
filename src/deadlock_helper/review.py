@@ -243,6 +243,7 @@ def build_review(
         "time_use": _time_use(tables, slot, ref, peer_ref),
         "investment": _investment(tables, slot, match["duration_s"], ref),
         "damage_taken": _damage_taken(feats, my_items, assets, ref),
+        "damage_summary": damage_summary(tables, slot),
         "lobby": _lobby(tables, slot, team, me["laning_lane"], assets),
         "fights": _fights(tables, slot, team, assets, info),
         "range": _range(tables, slot, hero_id, info, assets, {"top": ref, "level": peer_ref, "tier": tier_ref}),
@@ -529,6 +530,80 @@ def economy(feats: dict[str, Any], ref: dict | None, peer_ref: dict | None, tier
     if you is None:
         return None
     return {"you": you, "top": (ref or {}).get("eco"), "level": (peer_ref or {}).get("eco"), "tier": (tier_ref or {}).get("eco")}
+
+
+# ---------------------------------------------------------------- laning (0–9:00) & total damage breakdown
+def _dmg_block(row: dict[str, Any]) -> dict[str, Any]:
+    dealt = int(row.get("player_damage") or 0)
+    taken = int(row.get("player_damage_taken") or 0)
+    return {
+        "dealt": dealt,
+        "taken": taken,
+        "net": dealt - taken,
+        "ratio": dealt / taken if taken > 0 else None,
+        "mitigated": int(row.get("damage_mitigated") or 0),
+        "absorbed": int(row.get("damage_absorbed") or 0),
+        "healing": int(row.get("player_healing") or 0),
+        "troopers": int(row.get("creep_damage") or 0),
+        "neutral": int(row.get("neutral_damage") or 0),
+        "objectives": int(row.get("boss_damage") or 0),
+    }
+
+
+def damage_summary(tables: dict[str, pl.DataFrame], slot: int, lane_end_s: int = 540) -> dict[str, Any] | None:
+    """Exact hero/NPC damage dealt & taken during laning (0–9:00 snapshot) and full game."""
+    stats = tables.get("stats")
+    players_df = tables.get("players")
+    if stats is None or stats.is_empty() or players_df is None or players_df.is_empty():
+        return None
+    players = {int(r["player_slot"]): r for r in players_df.iter_rows(named=True)}
+    me = players.get(slot)
+    if me is None:
+        return None
+    team, lane_name = me["team"], me.get("laning_lane")
+
+    final_by_slot = {
+        int(r["player_slot"]): r
+        for r in stats.sort("time_s").group_by("player_slot").last().iter_rows(named=True)
+    }
+    if slot not in final_by_slot:
+        return None
+    total = _dmg_block(final_by_slot[slot])
+
+    # Lobby ranks & team share for full-game hero damage dealt / taken
+    all_dealt = [int(r.get("player_damage") or 0) for r in final_by_slot.values()]
+    all_taken = [int(r.get("player_damage_taken") or 0) for r in final_by_slot.values()]
+    team_dealt = sum(
+        int(r.get("player_damage") or 0)
+        for s, r in final_by_slot.items()
+        if s in players and players[s]["team"] == team
+    )
+    total["lobby_dealt_rank"] = 1 + sum(1 for v in all_dealt if v > total["dealt"])
+    total["lobby_taken_rank"] = 1 + sum(1 for v in all_taken if v > total["taken"])
+    total["lobby_of"] = len(final_by_slot)
+    total["team_dealt_share"] = total["dealt"] / team_dealt if team_dealt > 0 else None
+
+    # Exact 9:00 (540s) laning snapshot + lane opponent trading comparison
+    lane = None
+    snap_lane = stats.filter(pl.col("time_s") == lane_end_s)
+    if not snap_lane.is_empty():
+        by_slot_lane = {int(r["player_slot"]): r for r in snap_lane.iter_rows(named=True)}
+        if slot in by_slot_lane:
+            lane = _dmg_block(by_slot_lane[slot])
+            opps = [
+                s for s, r in players.items()
+                if r["team"] != team and lane_name and r.get("laning_lane") == lane_name and s in by_slot_lane
+            ]
+            if opps:
+                opp_d = sum(int(by_slot_lane[o].get("player_damage") or 0) for o in opps) / len(opps)
+                opp_t = sum(int(by_slot_lane[o].get("player_damage_taken") or 0) for o in opps) / len(opps)
+                lane["opp_dealt"] = round(opp_d)
+                lane["opp_taken"] = round(opp_t)
+                lane["vs_opp_dealt"] = round(lane["dealt"] - opp_d)
+            else:
+                lane["opp_dealt"] = lane["opp_taken"] = lane["vs_opp_dealt"] = None
+
+    return {"window_s": lane_end_s, "lane": lane, "total": total}
 
 
 # ---------------------------------------------------------------- reference summaries

@@ -238,3 +238,19 @@ def test_heat_puts_every_base_at_the_bottom(dataset, tables):
         # early on, players stand on their own half: after rotating, that's the bottom (y < 0) for both teams
         own_half = sum(s for ix, iy, s in h["cells"] if iy >= 28)
         assert own_half > 0.6, (team, own_half)
+
+
+def test_damage_summary_laning_and_total(tables):
+    """damage_summary returns exact 9:00 laning and full-game dealt/taken stats and lobby ranks."""
+    from deadlock_helper.review import damage_summary
+
+    ds = damage_summary(tables, slot=2)
+    assert ds is not None and ds["window_s"] == 540
+    lane, tot = ds["lane"], ds["total"]
+    assert lane is not None and tot is not None
+    assert lane["net"] == lane["dealt"] - lane["taken"]
+    assert tot["net"] == tot["dealt"] - tot["taken"]
+    assert tot["dealt"] >= lane["dealt"] and tot["taken"] >= lane["taken"]
+    assert 1 <= tot["lobby_dealt_rank"] <= tot["lobby_of"]
+    assert 1 <= tot["lobby_taken_rank"] <= tot["lobby_of"]
+    assert tot["team_dealt_share"] is not None and 0 < tot["team_dealt_share"] <= 1.0

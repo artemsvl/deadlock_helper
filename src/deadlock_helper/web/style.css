@@ -2368,3 +2368,35 @@ button.gr-player:hover { background: #ffffff0d; }
 .nums-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem 0.9rem; margin: 0 0 1.2rem; }
 .nums-head > span:last-child { flex: 1 1 18rem; }
 .table.nums th.ref, .table.nums td.ref { color: var(--bone); font-weight: 600; }
+
+/* ranked hero north star */
+.northstar { margin-bottom: 1.8rem; }
+.ns-loading { opacity: 0.65; transition: opacity 0.15s ease; }
+.ns-controls { display: flex; align-items: center; gap: 0.55rem; }
+.ns-select { font: inherit; font-size: var(--fs-s); color: var(--bone); background: var(--soot); border: 1px solid var(--rule-strong); border-radius: 4px; padding: 0.22rem 0.5rem; cursor: pointer; }
+.ns-weak { display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem 0.65rem; padding: 0.65rem 0.85rem; margin-bottom: 1rem; border-radius: 6px; border: 1px solid var(--rule); background: var(--soot-2); font-size: var(--fs-s); }
+.ns-weak.good { border-color: #4a9e5c55; color: var(--good); }
+.ns-weak-lbl { color: var(--bone-2); font-weight: 600; }
+.ns-chip { padding: 0.18rem 0.55rem; border-radius: 4px; background: #c9564e22; border: 1px solid #c9564e55; color: var(--bone); font-variant-numeric: tabular-nums; }
+.ns-chip b { color: var(--stamp); }
+.ns-chip small { color: var(--bone-3); }
+.ns-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(22rem, 1fr)); gap: 1.3rem; }
+.ns-panel { padding: 0.95rem 1.1rem; border: 1px solid var(--rule); border-radius: 6px; background: var(--soot-2); display: flex; flex-direction: column; gap: 0.6rem; }
+.ns-panel .dm-head { display: flex; justify-content: space-between; align-items: baseline; gap: 0.6rem; }
+.ns-panel .dm-head h3 { margin: 0; font-size: 1rem; color: var(--bone); }
+.ns-list { display: flex; flex-direction: column; gap: 0.42rem; }
+.ns-row { display: grid; grid-template-columns: 11.8rem 3.8rem 3.8rem minmax(4rem, 1fr) 3.4rem; gap: 0.5rem; align-items: center; font-size: var(--fs-s); font-variant-numeric: tabular-nums; }
+.ns-row.ns-head { font-size: var(--fs-xs); color: var(--bone-3); text-transform: uppercase; letter-spacing: 0.04em; padding-bottom: 0.25rem; border-bottom: 1px solid var(--rule); }
+.ns-row.ns-head .num { text-align: right; }
+.ns-lbl { color: var(--bone-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ns-you { text-align: right; font-weight: 600; color: var(--bone); }
+.ns-you.ahead, .ns-delta.ahead { color: var(--good); }
+.ns-you.behind, .ns-delta.behind { color: var(--stamp); }
+.ns-tgt { text-align: right; }
+.ns-delta { text-align: right; font-weight: 600; color: var(--bone-2); }
+.ns-track { position: relative; height: 0.55rem; background: var(--soot); border-radius: 3px; }
+.ns-band { position: absolute; top: 0; bottom: 0; background: #ffffff1f; border-radius: 3px; }
+.ns-mark { position: absolute; top: -2px; bottom: -2px; width: 2px; background: var(--bone-2); transform: translateX(-1px); }
+.ns-dot { position: absolute; top: 50%; width: 9px; height: 9px; border-radius: 50%; background: #d07a12; border: 1.5px solid var(--soot); transform: translate(-50%, -50%); }
+.ns-dot.ahead { background: var(--good); }
+.ns-dot.behind { background: var(--stamp); }

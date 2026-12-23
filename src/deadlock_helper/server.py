@@ -1007,6 +1007,29 @@ def create_app(paths: Paths, local_only: bool = False) -> FastAPI:
         return _json({**summary, "coach_available": coach.available(),
                       "coach_text": coach.cached_patterns(paths, account_id, summary, hero) if summary["games"] else None})
 
+    @app.get("/api/players/{account_id}/northstar")
+    def get_northstar(account_id: int, hero_id: int | None = None, window: str = "20",
+                      tier: int | None = Query(None, ge=1, le=11)) -> Response:
+        from .northstar import build_north_star
+
+        games, _, _ = window_games(account_id, hero_id, window)
+        match_ids = [int(m["match_id"]) for m in games[:40]]
+        return _json(build_north_star(
+            paths, assets, account_id, match_ids=match_ids, hero_id=hero_id,
+            tier=tier, player_tier=dataset.level_tier(account_id),
+        ))
+
+    @app.get("/api/review/{match_id}/{account_id}/northstar")
+    def get_review_northstar(match_id: int, account_id: int, tier: int | None = Query(None, ge=1, le=11)) -> Response:
+        from .northstar import build_north_star
+
+        if match_id not in built_ids() and not has_local(paths, match_id):
+            review_for(match_id, account_id)
+        return _json(build_north_star(
+            paths, assets, account_id, match_ids=[match_id],
+            tier=tier, player_tier=dataset.level_tier(account_id),
+        ))
+
     @app.get("/api/players/{account_id}/progress")
     def get_progress(account_id: int, hero_id: int | None = None, limit: int = Query(40, le=80)) -> Response:
         """Per-game values of every review measure, oldest first, next to that game's benchmarks."""

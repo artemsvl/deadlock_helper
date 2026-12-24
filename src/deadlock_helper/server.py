@@ -1006,6 +1006,12 @@ def create_app(paths: Paths, local_only: bool = False) -> FastAPI:
 
         return _json(build_lane_refs(paths, assets, match_id, account_id, min_tier=min_tier))
 
+    @app.get("/api/matches/{match_id}/demo")
+    def get_match_demo(match_id: int) -> Response:
+        from .lanerefs import fetch_demo_url
+
+        return _json(fetch_demo_url(paths, match_id))
+
     @app.get("/api/players/{account_id}/patterns")
     def get_patterns(account_id: int, hero_id: int | None = None, limit: int = Query(20, ge=1, le=40), window: str = "20") -> Response:
         summary = patterns_for(account_id, hero_id, limit, window)

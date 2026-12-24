@@ -476,3 +476,28 @@ def build_lane_refs(
         "baseline": cached.get("baseline") or {},
         "refs": refs_clean,
     }
+
+
+def fetch_demo_url(paths: Paths, match_id: int) -> dict[str, Any]:
+    """Look up Valve's direct `.dem.bz2` replay URL for `match_id` via /v1/matches/{id}/salts (cached 24 h)."""
+    cache_file = paths.root / "cache" / "lanerefs" / f"demo_{match_id}.json"
+    if cache_file.exists() and time.time() - cache_file.stat().st_mtime < MAX_AGE_S:
+        try:
+            return json.loads(cache_file.read_text())
+        except (ValueError, OSError):
+            pass
+    try:
+        raw = get_json_sync(f"/v1/matches/{match_id}/salts", timeout=20)
+    except (APIError, httpx.HTTPError, ValueError) as exc:
+        return {"match_id": match_id, "available": False, "demo_url": None, "error": str(exc)}
+    demo_url = raw.get("demo_url") if isinstance(raw, dict) else None
+    out = {
+        "match_id": match_id,
+        "available": bool(demo_url),
+        "demo_url": demo_url,
+        "cluster_id": raw.get("cluster_id") if isinstance(raw, dict) else None,
+        "replay_salt": raw.get("replay_salt") if isinstance(raw, dict) else None,
+    }
+    if demo_url:
+        _atomic_write(cache_file, out)
+    return out

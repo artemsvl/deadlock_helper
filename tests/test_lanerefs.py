@@ -112,3 +112,20 @@ def test_build_lane_refs_end_to_end_with_mocked_api(tmp_path, monkeypatch):
     assert ref["badge_name"] == "Phantom V"
     assert ref["quality"] == 3 and ref["won_lane"] is True and ref["lead9"] == 1102
     assert [i["name"] for i in ref["items_9"]] == ["Restorative Shot"]
+
+
+def test_fetch_demo_url_caches_valve_replay_link(tmp_path, monkeypatch):
+    paths = Paths(tmp_path)
+    calls = []
+
+    def fake_get(path, timeout=20):
+        calls.append(path)
+        return {"cluster_id": 405, "replay_salt": 1401791556,
+                "demo_url": "http://replay405.valve.net/1422450/156583571_1401791556.dem.bz2"}
+
+    monkeypatch.setattr(lanerefs, "get_json_sync", fake_get)
+    r1 = lanerefs.fetch_demo_url(paths, 156583571)
+    r2 = lanerefs.fetch_demo_url(paths, 156583571)
+    assert r1["available"] is True and r1["demo_url"].endswith(".dem.bz2")
+    assert r2["demo_url"] == r1["demo_url"]
+    assert len(calls) == 1  # second call served from disk cache

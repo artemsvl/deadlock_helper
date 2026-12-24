@@ -67,13 +67,37 @@ function refCard(meta, r, yourItemIds) {
   const copyBtn = h("button", {
     class: "btn-ghost lr-btn",
     type: "button",
-    "data-tip": "Paste in Deadlock → Watch → Search Match ID for the full 3D replay",
+    "data-tip": "Paste in Deadlock → Watch → Search by Match ID for the full 3D in-game replay",
     onclick: () => {
       navigator.clipboard?.writeText(String(r.match_id)).catch(() => {});
       copyBtn.textContent = `Copied ${r.match_id}`;
       setTimeout(() => { copyBtn.textContent = `Copy ID ${r.match_id}`; }, 2000);
     },
   }, `Copy ID ${r.match_id}`);
+
+  const demoBtn = h("button", {
+    class: "btn-ghost lr-btn",
+    type: "button",
+    "data-tip": "Fetch direct Valve .dem.bz2 replay download (unzip to Deadlock/game/citadel/replays/ and run playdemo)",
+    onclick: () => {
+      demoBtn.disabled = true;
+      demoBtn.textContent = "Fetching .dem…";
+      api(`/api/matches/${r.match_id}/demo`)
+        .then((d) => {
+          demoBtn.disabled = false;
+          if (d?.demo_url) {
+            demoBtn.textContent = "Download .dem";
+            window.open(d.demo_url, "_blank", "noopener");
+          } else {
+            demoBtn.textContent = "Demo expired";
+          }
+        })
+        .catch(() => {
+          demoBtn.disabled = false;
+          demoBtn.textContent = "Demo unavailable";
+        });
+    },
+  }, "Download .dem");
 
   const leadCls = r.lead9 >= 200 ? "ahead" : r.lead9 <= -200 ? "behind" : "";
   const ageTxt = r.age_days != null ? (r.age_days < 1 ? "today" : `${Math.round(r.age_days)}d ago`) : "";
@@ -88,7 +112,8 @@ function refCard(meta, r, yourItemIds) {
       h("div", { class: "lr-actions" },
         h("a", { class: "btn-ghost lr-btn primary", href: `#/match/${r.match_id}?slot=${r.slot}&t=45` }, "Watch 2D replay (0:45)"),
         h("a", { class: "btn-ghost lr-btn", href: `#/review/${r.match_id}/${r.account_id}` }, "Inspect review"),
-        copyBtn)),
+        copyBtn,
+        demoBtn)),
     h("div", { class: "lr-matchup" },
       h("div", { class: "lr-side" }, r.allies.map((a) => heroChip(meta, a))),
       h("span", { class: "muted small" }, "vs"),

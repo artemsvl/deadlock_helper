@@ -382,7 +382,7 @@ def _hydrate_candidates(
         opp_list = [
             {"id": int(p["hero_id"]), "name": assets.hero_name(int(p["hero_id"])),
              "matched": int(p["hero_id"]) in opp_set}
-            for p in sorted(lane_opps, key=lambda p: int(p["hero_id"]) not in opp_set)
+            for p in sorted(lane_opps, key=lambda p: (int(p["hero_id"]) not in opp_set, int(p["hero_id"])))
         ]
         refs.append({
             "match_id": mid,

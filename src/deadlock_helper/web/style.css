@@ -2371,6 +2371,7 @@ button.gr-player:hover { background: #ffffff0d; }
 
 /* reference lanes (winning high-rank demos for the same matchup) */
 .lr-controls { display: flex; align-items: center; gap: 0.55rem; }
+.lr-controls small { color: var(--bone); opacity: 0.85; }
 .lr-select { font: inherit; font-size: var(--fs-s); color: var(--bone); background: var(--soot); border: 1px solid var(--rule-strong); border-radius: 4px; padding: 0.24rem 1.35rem 0.24rem 0.55rem; cursor: pointer; }
 .lr-idle { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.9rem; }
 .lr-idle p { flex: 1 1 22rem; }

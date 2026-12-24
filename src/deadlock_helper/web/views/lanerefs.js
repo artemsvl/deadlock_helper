@@ -23,17 +23,19 @@ function fmtSigned(v) {
 }
 
 function heroChip(meta, hObj) {
-  return h("span", { class: `lr-hero ${hObj.matched ? "match" : ""}` },
-    heroIcon(meta, hObj.id, { small: true }),
-    hObj.name);
+  const img = heroIcon(meta, hObj.id, { small: true });
+  img.loading = "eager";
+  return h("span", { class: `lr-hero ${hObj.matched ? "match" : ""}` }, img, hObj.name);
 }
 
 function itemChip(meta, it, highlightNew) {
+  const img = itemIcon(meta, it.id);
+  img.loading = "eager";
   return h("span", {
     class: `lr-item slot-${it.slot || "weapon"} ${highlightNew ? "diff" : ""}`,
     "data-tip": highlightNew ? `${it.name} at ${fmtTime(it.time_s)} (not in your 0–9:00 build)` : `${it.name} at ${fmtTime(it.time_s)}`,
   },
-    itemIcon(meta, it.id),
+    img,
     h("span", {}, it.name),
     h("small", { class: "muted" }, fmtTime(it.time_s)));
 }

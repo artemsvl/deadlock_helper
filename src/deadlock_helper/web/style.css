@@ -2368,3 +2368,40 @@ button.gr-player:hover { background: #ffffff0d; }
 .nums-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem 0.9rem; margin: 0 0 1.2rem; }
 .nums-head > span:last-child { flex: 1 1 18rem; }
 .table.nums th.ref, .table.nums td.ref { color: var(--bone); font-weight: 600; }
+
+/* reference lanes (winning high-rank demos for the same matchup) */
+.lr-controls { display: flex; align-items: center; gap: 0.55rem; }
+.lr-select { font: inherit; font-size: var(--fs-s); color: var(--bone); background: var(--soot); border: 1px solid var(--rule-strong); border-radius: 4px; padding: 0.24rem 1.35rem 0.24rem 0.55rem; cursor: pointer; }
+.lr-idle { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.9rem; }
+.lr-idle p { flex: 1 1 22rem; }
+.lr-base { padding: 0.6rem 0.85rem; margin-bottom: 0.9rem; border-radius: 6px; border: 1px solid var(--rule); background: var(--soot-2); font-size: var(--fs-s); color: var(--bone-2); }
+.lr-yours { padding: 0.8rem 1rem; margin-bottom: 1rem; border-radius: 6px; border: 1px solid var(--rule-strong); background: var(--soot); display: flex; flex-direction: column; gap: 0.55rem; }
+.lr-yours-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem 1rem; font-size: var(--fs-s); }
+.lr-list { display: flex; flex-direction: column; gap: 0.85rem; }
+.lr-card { padding: 0.9rem 1.05rem; border-radius: 6px; border: 1px solid var(--rule); background: var(--soot-2); display: flex; flex-direction: column; gap: 0.65rem; }
+.lr-card-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem 0.8rem; }
+.lr-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem; }
+.lr-qual { padding: 0.16rem 0.5rem; border-radius: 4px; font-size: var(--fs-xs); font-weight: 600; border: 1px solid var(--rule-strong); background: var(--soot); color: var(--bone-2); }
+.lr-qual.q4 { border-color: #4a9e5c88; background: #4a9e5c24; color: var(--good); }
+.lr-qual.q3 { border-color: #d07a1288; background: #d07a1222; color: #f1b35d; }
+.lr-rank { font-size: var(--fs-s); font-weight: 600; color: var(--bone); }
+.lr-pill { padding: 0.14rem 0.48rem; border-radius: 4px; font-size: var(--fs-xs); background: var(--soot); color: var(--bone-2); border: 1px solid var(--rule); font-variant-numeric: tabular-nums; }
+.lr-pill.good { color: var(--good); border-color: #4a9e5c66; }
+.lr-actions { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.lr-btn { padding: 0.28rem 0.68rem; font-size: var(--fs-xs); text-decoration: none; cursor: pointer; border-radius: 4px; border: 1px solid var(--rule-strong); background: var(--soot); color: var(--bone); }
+.lr-btn:hover { border-color: var(--bone-2); }
+.lr-btn.primary { border-color: #d07a12aa; background: #d07a1222; color: #f6c478; font-weight: 600; }
+.lr-matchup { display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem 0.7rem; }
+.lr-side { display: inline-flex; flex-wrap: wrap; gap: 0.35rem; }
+.lr-hero { display: inline-flex; align-items: center; gap: 0.3rem; padding: 0.15rem 0.45rem 0.15rem 0.22rem; border-radius: 4px; font-size: var(--fs-s); background: var(--soot); border: 1px solid var(--rule); color: var(--bone-2); }
+.lr-hero.match { border-color: #d07a1277; color: var(--bone); font-weight: 600; }
+.lr-hero img { width: 18px; height: 18px; border-radius: 2px; }
+.lr-stats { margin-left: auto; display: flex; flex-wrap: wrap; gap: 0.7rem; font-size: var(--fs-s); color: var(--bone-2); font-variant-numeric: tabular-nums; }
+.lr-stats b { color: var(--bone); }
+.lr-stats .ahead, .lr-stats .ahead b { color: var(--good); }
+.lr-stats .behind, .lr-stats .behind b { color: var(--stamp); }
+.lr-items { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; }
+.lr-items-lbl { margin-right: 0.2rem; }
+.lr-item { display: inline-flex; align-items: center; gap: 0.28rem; padding: 0.14rem 0.44rem 0.14rem 0.2rem; border-radius: 4px; font-size: var(--fs-xs); background: var(--soot); border: 1px solid var(--rule); color: var(--bone-2); font-variant-numeric: tabular-nums; }
+.lr-item img { width: 16px; height: 16px; border-radius: 2px; }
+.lr-item.diff { border-color: #d07a1288; background: #d07a1218; color: var(--bone); }

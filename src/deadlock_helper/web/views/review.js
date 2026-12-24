@@ -1,5 +1,6 @@
 // Match review: your game vs leaderboard players on the same hero and playstyle.
 import { economyWindow } from "./economy.js";
+import { laneRefsWindow } from "./lanerefs.js";
 import { postGame } from "./postgame.js";
 import { soulsPane } from "./timeline.js";
 import { shootingPane } from "./shooting.js";
@@ -94,6 +95,7 @@ function summaryPane(r, meta, matchId, accountId) {
     winChance(matchId, accountId, r.player.slot),
     cards, context,
     h("div", { class: "rv-pair" }, gapList, lobby), econ ? h("div", { style: { marginTop: "1.6rem" } }, econ) : null,
+    laneRefsWindow(meta, matchId, accountId),
     written ? h("div", { style: { marginTop: "1.6rem" } }, written) : null);  // the optional Claude rewrite, last
 }
 

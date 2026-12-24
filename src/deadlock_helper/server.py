@@ -1000,6 +1000,12 @@ def create_app(paths: Paths, local_only: bool = False) -> FastAPI:
                       "grades": known, "rank": overview.rank_journey(games),
                       "patch_since": since.isoformat() if since else None, "note": note})
 
+    @app.get("/api/review/{match_id}/{account_id}/lanerefs")
+    def get_review_lanerefs(match_id: int, account_id: int, min_tier: int = Query(6, ge=0, le=11)) -> Response:
+        from .lanerefs import build_lane_refs
+
+        return _json(build_lane_refs(paths, assets, match_id, account_id, min_tier=min_tier))
+
     @app.get("/api/players/{account_id}/patterns")
     def get_patterns(account_id: int, hero_id: int | None = None, limit: int = Query(20, ge=1, le=40), window: str = "20") -> Response:
         summary = patterns_for(account_id, hero_id, limit, window)
